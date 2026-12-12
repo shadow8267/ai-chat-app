@@ -2,16 +2,16 @@
    conversation-manager.js — Conversation state & operations
    ============================================================ */
 
-import { KEYS, generateId, autoTitle, normalizeVisibleNewlines } from './constants.js';
-import { loadRaw, saveRaw } from './storage.js';
+import { KEYS, generateId, autoTitle, normalizeVisibleNewlines } from './constants.js?v=1213';
+import { loadRaw, saveRaw } from './storage.js?v=1213';
 import {
   enqueueConversationChanges,
   getAllStoredConversations,
   replaceAllStoredConversations,
   waitForConversationWrites,
-} from './conversation-store.js';
+} from './conversation-store.js?v=1213';
 
-/** In-memory array loaded from IndexedDB during app startup. */
+// In-memory working set, initialized from the platform store.
 let conversations = [];
 let initialized = false;
 let persistedIds = new Set();
@@ -381,12 +381,18 @@ export function activateConv(id) {
 // ---- Messages ----
 
 /** Append a user message and optionally auto-title. Returns the conversation. */
-export function addUserMessage(text) {
+export function addUserMessage(text, options = {}) {
   const conv = getActiveConv();
   if (!conv) return null;
-  conv.messages.push({ role: 'user', content: text });
+  const message = { role: 'user', content: text };
+  // 上传/粘贴的图片只存引用 id —— 本体在 IndexedDB 的 images store 里
+  const images = Array.isArray(options.images)
+    ? options.images.filter(item => item && item.id).map(item => ({ id: String(item.id), name: item.name || '', mime: item.mime || '' }))
+    : [];
+  if (images.length) message.images = images;
+  conv.messages.push(message);
   if (conv.title === '新对话') {
-    conv.title = autoTitle(text);
+    conv.title = autoTitle(text || (images.length ? `图片（${images.length} 张）` : ''));
   }
   persist();
   return conv;
@@ -399,6 +405,11 @@ export function addAiMessage(text, reasoning = null, options = {}) {
   if (!conv) return -1;
   const msg = { role: 'ai', content: normalizeVisibleNewlines(text || '') };
   if (reasoning) msg.reasoning = normalizeVisibleNewlines(reasoning);
+  // 生图结果：消息只存图片引用 id（图片本体在 IndexedDB 的 images store 里）
+  if (options.imageId) {
+    msg.imageId = String(options.imageId);
+    if (options.imagePrompt) msg.imagePrompt = String(options.imagePrompt);
+  }
   if (options.incomplete === true) {
     msg.incomplete = true;
     msg.stoppedAt = Number(options.stoppedAt) || Date.now();
@@ -628,8 +639,8 @@ export function updateIncompleteAiMessage(index, content, reasoning = null, inco
 }
 
 /** Insert a revised AI response into the same contiguous AI version group. */
-export function addAiVersion(index, text, reasoning = null) {
-  const conv = getActiveConv();
+export function addAiVersion(index, text, reasoning = null, conversationId = activeConvId) {
+  const conv = conversations.find(item => item.id === conversationId);
   if (!conv || index < 0 || index >= conv.messages.length || conv.messages[index].role !== 'ai') return -1;
   let end = index + 1;
   while (end < conv.messages.length && conv.messages[end].role === 'ai') end++;
@@ -750,6 +761,7 @@ async function flushPersist() {
     waiters.forEach(item => item.resolve());
   } catch (error) {
     // Keep the last confirmed signatures so the next mutation retries this write.
+    saveDirty = true;
     reportStorageError(error);
     waiters.forEach(item => item.reject(error));
   }
@@ -757,6 +769,6 @@ async function flushPersist() {
 
 function reportStorageError(error) {
   lastStorageError = error instanceof Error ? error : new Error(String(error || '会话保存失败'));
-  console.error('IndexedDB conversation write failed:', lastStorageError);
+  console.error('Conversation write failed:', lastStorageError);
   window.dispatchEvent(new CustomEvent('ai-chat-storage-error', { detail: lastStorageError }));
 }

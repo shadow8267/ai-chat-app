@@ -9,6 +9,8 @@ python --version >nul 2>nul && set "PYTHON=python"
 if not defined PYTHON (
   py --version >nul 2>nul && set "PYTHON=py"
 )
+:: Keep the program folder clean: no __pycache__ next to the sources
+set "PYTHONDONTWRITEBYTECODE=1"
 if not defined PYTHON (
   echo.
   echo   [ERROR] Python 3.9+ was not found.
@@ -28,7 +30,8 @@ echo ====================================
 echo.
 echo   Starting server on port 5200...
 echo   The browser will open automatically once the server is ready.
-echo   Logs are saved under the logs folder.
+echo   Conversations, images and logs are saved in the data folder
+echo   next to this file; move the whole folder to keep them together.
 echo   LAN sync address is http://your-computer-IP:5200
 echo   Test phone access in its browser: http://your-computer-IP:5200/api/ping
 echo   The sync token is shown below after startup.

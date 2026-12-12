@@ -141,9 +141,7 @@ class MainActivity : AppCompatActivity() {
         ) { result ->
             val callback = pendingFileCallback
             pendingFileCallback = null
-            callback?.onReceiveValue(
-                WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
-            )
+            callback?.onReceiveValue(resolveChosenUris(result))
         }
         webView.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(
@@ -155,7 +153,12 @@ class MainActivity : AppCompatActivity() {
                 pendingFileCallback?.onReceiveValue(null)
                 pendingFileCallback = filePathCallback
                 return try {
-                    fileChooserLauncher.launch(fileChooserParams.createIntent())
+                    val intent = fileChooserParams.createIntent()
+                    // 页面里是 <input multiple> 时，确保系统选择器允许一次选多张
+                    if (fileChooserParams.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                    fileChooserLauncher.launch(intent)
                     true
                 } catch (error: Exception) {
                     pendingFileCallback = null
@@ -171,6 +174,23 @@ class MainActivity : AppCompatActivity() {
 
         // Load from bundled assets
         webView.loadUrl("https://appassets.androidplatform.net/assets/index.html")
+    }
+
+    /**
+     * 把系统选择器的结果转成 WebView 需要的 URI 数组。
+     * 通常 FileChooserParams.parseResult 就够用，但部分 ROM 返回的 data 结构不规范
+     * （只给 clipData、或 data 本身为空），parseResult 会返回 null，页面那边就表现为
+     * 「选了图却什么都没发生」—— 这里补一层兜底提取，尽量把用户的选择捞回来。
+     */
+    private fun resolveChosenUris(result: androidx.activity.result.ActivityResult): Array<Uri>? {
+        if (result.resultCode != android.app.Activity.RESULT_OK) return null
+        val parsed = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+        if (!parsed.isNullOrEmpty()) return parsed
+        val data = result.data ?: return null
+        data.data?.let { return arrayOf(it) }
+        val clip = data.clipData ?: return null
+        if (clip.itemCount == 0) return null
+        return Array(clip.itemCount) { index -> clip.getItemAt(index).uri }
     }
 
     private inner class AndroidHttpBridge {
@@ -242,7 +262,14 @@ class MainActivity : AppCompatActivity() {
                 active.connection = connection
                 if (active.cancelled.get()) return
 
-                val body = request.optString("body").toByteArray(Charsets.UTF_8)
+                // body 两种来源：普通文本走 UTF-8；带参考图的 multipart 含原始
+                // 二进制，必须用 bodyBase64 传并由这里解码回字节，否则会被改写。
+                val bodyBase64 = request.optString("bodyBase64")
+                val body: ByteArray = if (bodyBase64.isNotBlank()) {
+                    Base64.decode(bodyBase64, Base64.DEFAULT)
+                } else {
+                    request.optString("body").toByteArray(Charsets.UTF_8)
+                }
                 connection.setFixedLengthStreamingMode(body.size)
                 connection.outputStream.use { output ->
                     output.write(body)
@@ -427,9 +454,10 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         if (::webView.isInitialized) {
             webView.evaluateJavascript("window.__aiChatAppPause && window.__aiChatAppPause()", null)
-            webView.onPause()
         }
-        if (::androidHttpBridge.isInitialized) androidHttpBridge.cancelAll()
+        // 刻意不在这里 webView.onPause() / cancelAll()：
+        // 切到后台就把正在生成的回答掐掉，是之前最烦人的问题之一。
+        // 请求留在原生通道里继续跑，前端把内容写进存储，回来 onResume 接着读。
         super.onPause()
     }
 

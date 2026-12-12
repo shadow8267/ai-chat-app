@@ -2,15 +2,24 @@
    main.js — Entry point, event wiring, orchestration
    ============================================================ */
 
-import { KEYS, normalizeVisibleNewlines } from './constants.js';
-import { load } from './storage.js';
-import { ensureConfigs, getActiveConfig } from './config-manager.js';
-import { ensureConversations, initializeConversations, replaceConversations, flushConversationWrites, setConversationStorageErrorHandler, addUserMessage, addDiscussionMessage, getDiscussionMessages, updateDiscussionMessage, truncateDiscussionAfter, getActiveConvId, getActiveConv, getActiveMessages, getConversations, persistConversations, deleteConversation, getAllAiVersionGroups, setActiveVersion, getActiveVersion, getVisibleMessagesThrough, updateMessage, updateAiMessage, truncateAfter, forkConversation } from './conversation-manager.js';
-import { migrateLegacyConversationsIfNeeded } from './conversation-migration.js';
-import { getStoredSnapshots, putStoredSnapshot, deleteStoredSnapshot, trimStoredSnapshots } from './conversation-store.js';
-import { installCustomSelects, installCustomSelectDismissers } from './custom-select.js?v=1';
-import { sendMessage, sendDiscussionMessage } from './chat-engine.js?v=6';
-import { clearLogs, getLogs, getLogSettings, saveLogSettings, logEvent, summarizeCacheUsage, exportLogsData, importLogsData } from './logger.js';
+import { KEYS, normalizeVisibleNewlines, generateId } from './constants.js?v=1213';
+import { load } from './storage.js?v=1213';
+import { ensureConfigs, getActiveConfig } from './config-manager.js?v=1213';
+import { ensureConversations, initializeConversations, replaceConversations, flushConversationWrites, setConversationStorageErrorHandler, addUserMessage, addAiMessage, addDiscussionMessage, getDiscussionMessages, updateDiscussionMessage, truncateDiscussionAfter, getActiveConvId, getActiveConv, getActiveMessages, getConversations, persistConversations, deleteConversation, getAllAiVersionGroups, setActiveVersion, getActiveVersion, getVisibleMessagesThrough, updateMessage, updateAiMessage, truncateAfter, forkConversation } from './conversation-manager.js?v=1213';
+import { createLogPanel } from './log-panel.js?v=1213';
+import { hasTasks, isStreaming, beginTask, finishTask, stopCurrent, syncStreamUi, runTextTask } from './stream-tasks.js?v=1213';
+import { getStoredSnapshots, putStoredSnapshot, deleteStoredSnapshot, trimStoredSnapshots, putStoredImage, getStoredImage, getAllStoredImageHistory, deleteStoredImage, trimStoredImages, trimStoredImageAttachments, prepareContentStore } from './conversation-store.js?v=1213';
+import { generateImages, readImageSize } from './image-engine.js?v=1213';
+import {
+  createImageTray, loadImagePayloads, extractImageFilesFromClipboard,
+  extractImageFilesFromDataTransfer, dragHasFiles, blobToBase64, formatBytes,
+  MAX_IMAGE_ATTACHMENTS,
+} from './image-attachments.js?v=1213';
+import { getImageConfigs, getActiveImageConfigId, getActiveImageConfig, getActiveImageModels, getDefaultImageModel, ensureImageConfigs, activateImageConfig, isImageConfigReady } from './image-config-manager.js?v=1213';
+import { primeImage, releaseImage, ensureImage } from './image-cache.js?v=1213';
+import { installCustomSelects, installCustomSelectDismissers } from './custom-select.js?v=1213';
+import { sendMessage, sendDiscussionMessage } from './chat-engine.js?v=1213';
+import { clearLogs, getLogs, getLogSettings, saveLogSettings, logEvent, summarizeCacheUsage, exportLogsData, importLogsData } from './logger.js?v=1213';
 import {
   openSidebarIfWide,
   renderConfigSelect, renderModelSelect, renderConvList, setSearchQuery,
@@ -21,13 +30,13 @@ import {
   setSendButtonNormal, setSendButtonStop,
   getInputText, clearInput, setStatus,
   openSettings, closeSettings, addNewConfig, saveConfigForm, deleteConfigForm, cancelEdit,
-  handleConfigListClick, setDialogService,
-} from './ui-renderer.js?v=96';
-import { activate as activateConfig } from './config-manager.js';
-import { activateConv, createConversation } from './conversation-manager.js';
-import { getSyncSettings, isSyncEnabled, saveSyncSettings, startSync, stopSync, syncNow, pushSnapshot } from './sync-manager.js';
-import { getWritingAgentState, updateWritingAgentState } from './conversation-manager.js';
-import { addDirective, toggleDirective, removeDirective, replaceMemory, addSuggestions, generateAgentText, reviewAgentDraft, extractMemory, extractInitialMemory, reviseMemory, organizeWorldview, parseExtractionResult, extractionCategories, mergeExtractionIntoMemory, getAgentPromptSettings, updateAgentPrompt, addPromptTemplate, removePromptTemplate, togglePromptTemplate, buildMainCreationSystemInstruction } from './writing-agent.js?v=7';
+  handleConfigListClick, setDialogService, setSettingsKind,
+} from './ui-renderer.js?v=1213';
+import { activate as activateConfig } from './config-manager.js?v=1213';
+import { activateConv, createConversation } from './conversation-manager.js?v=1213';
+import { bindSyncPanel } from './sync-panel.js?v=1213';
+import { getWritingAgentState, updateWritingAgentState } from './conversation-manager.js?v=1213';
+import { addDirective, toggleDirective, removeDirective, replaceMemory, addSuggestions, generateAgentText, reviewAgentDraft, extractMemory, extractInitialMemory, reviseMemory, organizeWorldview, parseExtractionResult, extractionCategories, mergeExtractionIntoMemory, getAgentPromptSettings, updateAgentPrompt, addPromptTemplate, removePromptTemplate, togglePromptTemplate, buildMainCreationSystemInstruction } from './writing-agent.js?v=1213';
 
 const COPY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="11" height="11" rx="2"></rect><path d="M5 16H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
 const COPIED_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"></path></svg>';
@@ -79,8 +88,12 @@ function withMainCreationContext(options = {}) {
 }
 
 // ---- Stream state ----
-let isStreaming = false;
-let abortCtrl = null;
+
+/**
+ * 页面是否不可见。注意 Chrome 把「窗口被完全遮挡」也判为 hidden ——
+ * 开全屏游戏 / 别的程序盖住浏览器都会触发，所以不能拿它当「用户不要了」。
+ */
+let pageHidden = false;
 let isDiscussionStreaming = false;
 let discussionAbortCtrl = null;
 let discussionStream = null;
@@ -376,7 +389,7 @@ function installAppBackground() {
 }
 
 function promoteModalLayers() {
-  ['appDialog', 'themeModal', 'settingsModal', 'logsModal', 'logDetailModal', 'discussionDetailModal', 'agentDetailModal', 'systemPromptModal', 'syncModal', 'aiMessageEditModal', 'revisionModal', 'dataCenterModal'].forEach(id => {
+  ['appDialog', 'themeModal', 'settingsModal', 'logsModal', 'logDetailModal', 'discussionDetailModal', 'agentDetailModal', 'imageViewerModal', 'systemPromptModal', 'syncModal', 'aiMessageEditModal', 'revisionModal', 'dataCenterModal'].forEach(id => {
     const modal = document.getElementById(id);
     if (modal && modal.parentElement !== document.documentElement) {
       document.documentElement.appendChild(modal);
@@ -708,24 +721,25 @@ function installAppLifecycle() {
   const suspend = () => {
     if (suspended) return;
     suspended = true;
+    pageHidden = true;
     window.clearTimeout(resumeTimer);
-    // Android may suspend or tear down sockets while the app is in background.
-    // Abort proactively so the request follows the normal stopped path instead of
-    // surfacing a delayed "Failed to fetch" error when the app returns.
-    abortCtrl?.abort();
-    discussionAbortCtrl?.abort();
-    agentAbortCtrl?.abort();
+    // ⚠️ 这里刻意不中断请求。Chrome 会把「窗口被完全遮挡」也判为 hidden ——
+    // 开全屏游戏、切到别的程序盖住浏览器，都会触发，一中断回答就没了。
+    // 请求继续跑（内容由 chat-engine 持续写进存储），这里只跳过渲染。
     // Flush the debounced conversation writes immediately so the latest partial
     // response survives a background kill / crash.
     void flushConversationWrites().catch(() => {});
-    stopSync();
   };
   const resume = () => {
     suspended = false;
+    pageHidden = false;
     window.clearTimeout(resumeTimer);
     resumeTimer = window.setTimeout(() => {
-      if (isSyncEnabled()) startSync();
-      if (!isStreaming && !isDiscussionStreaming && !agentAbortCtrl) setStatus(true, '就绪');
+      // 后台期间内容一直在写存储（chat-engine 负责），但渲染被跳过了 ——
+      // 回到前台必须补一次重绘，否则看到的是离开时的旧画面。
+      if (isStreaming()) renderChatMessages();
+      syncStreamUi();
+      if (!isStreaming() && !isDiscussionStreaming && !agentAbortCtrl) setStatus(true, '就绪');
     }, 300);
   };
 
@@ -739,6 +753,28 @@ function installAppLifecycle() {
   window.addEventListener('pageshow', resume);
 }
 
+/** Ask the browser for persistent storage so IndexedDB survives disk-pressure eviction. */
+async function requestPersistentStorage() {
+  try {
+    if (!navigator.storage || typeof navigator.storage.persist !== 'function') return null;
+    const already = await navigator.storage.persisted();
+    if (already) {
+      logEvent('storage', 'persist_already', {}, '已持有持久存储权限');
+      return true;
+    }
+    const granted = await navigator.storage.persist();
+    logEvent('storage', granted ? 'persist_granted' : 'persist_denied', {},
+      granted ? '已获得持久存储权限，浏览器不会因磁盘紧张自动清理会话' : '持久存储申请被拒绝，磁盘紧张时浏览器可能清理会话');
+    if (!granted) {
+      setTimeout(() => setStatus(false, '提示：浏览器未授予持久存储权限，磁盘紧张时可能清理会话，请定期「导出全部」备份'), 1800);
+    }
+    return granted;
+  } catch (error) {
+    logEvent('storage', 'persist_error', { message: String(error?.message || error) }, '申请持久存储失败');
+    return null;
+  }
+}
+
 async function init() {
   installKeyboardAvoidance();
   installTextareaResizeHandles();
@@ -750,10 +786,11 @@ async function init() {
   syncLiquidGlassPanelState();
   installAppLifecycle();
   applyTheme(localStorage.getItem(THEME_KEY) || 'current', false);
+  await requestPersistentStorage();
   ensureConfigs();
   setStatus(false, '正在加载本地会话…');
-  const migration = await migrateLegacyConversationsIfNeeded();
-  await initializeConversations(migration.conversations);
+  await prepareContentStore();
+  await initializeConversations();
   ensureConversations();
   await flushConversationWrites();
   setConversationStorageErrorHandler(error => {
@@ -771,22 +808,22 @@ async function init() {
   renderDiscussionViews();
   applyReadingSettings();
   setStatus(true, '就绪');
-  if (isSyncEnabled()) startSync();
+  await loadImageHistory();
+  renderImagePage();
+  // 附件/参考图单独淘汰；被消息引用的那些必须留着，否则历史里的图会变破图
+  try { await trimStoredImageAttachments(IMAGE_ATTACHMENT_LIMIT, collectReferencedImageIds()); } catch { /* 淘汰失败不影响使用 */ }
+  updateGenModeUi();
   renderAgentPage();
 }
 
 // ---- Send / Stop ----
 
-function finishStream() {
-  isStreaming = false;
-  abortCtrl = null;
-  setSendButtonNormal();
-}
 
 function switchRightPanelPage(page) {
   const pages = {
     params: { panelId: 'paramsPage', tabId: 'paramsPageTab', title: '生成参数' },
     discussion: { panelId: 'discussionPage', tabId: 'discussionPageTab', title: '当前对话讨论' },
+    image: { panelId: 'imagePage', tabId: 'imagePageTab', title: '生图' },
     agent: { panelId: 'agentPage', tabId: 'agentPageTab', title: '创作工作台' },
   };
   const activePage = pages[page] ? page : 'params';
@@ -798,6 +835,594 @@ function switchRightPanelPage(page) {
   });
   const title = document.getElementById('rightPanelTitle');
   if (title) title.textContent = pages[activePage].title;
+}
+
+/* ------------------------------------------------------------
+   生图页
+   ------------------------------------------------------------
+   图片以 Blob 存在 IndexedDB 的 images store 里，界面只引用 id，
+   展示用 objectURL（删除时释放）—— 绝不把 base64 塞进会话数据。
+   ------------------------------------------------------------ */
+
+const IMAGE_HISTORY_LIMIT = 200;
+/** 附件（主页上传/粘贴）与参考图的保留上限；被消息引用的一律不淘汰 */
+const IMAGE_ATTACHMENT_LIMIT = 300;
+
+let imageAbortCtrl = null;
+let imageViewerId = null;
+let imageViewerRecord = null;
+let imageHistoryItems = [];
+/** 主页输入框的附件条（上传 / 粘贴 / 拖入的图片） */
+let composeTray = null;
+/** 生图页的参考图条（图生图，可多张） */
+let imageRefTray = null;
+
+function setImageStatus(text, error = false) {
+  const el = document.getElementById('imageStatus');
+  if (!el) return;
+  el.textContent = text || '';
+  el.classList.toggle('error', Boolean(error));
+}
+
+/* ------------------------------------------------------------
+   主页图片附件：上传 / 粘贴 / 拖入
+   ------------------------------------------------------------
+   三种进图方式最终都汇到同一个附件条：
+     · 点回形针选文件（可多选）
+     · Ctrl+V 粘贴截图 / 复制的图片（焦点在别的输入框时不抢）
+     · 把图片拖进消息区
+   编号就是顺序 —— 这个顺序同时决定「图1/图2」的说法、
+   送给视觉模型的图片顺序、以及图生图时参考图的顺序。
+   ------------------------------------------------------------ */
+function updateComposeAttachmentState() {
+  const count = composeTray ? composeTray.count() : 0;
+  const wrap = document.getElementById('composeAttachments');
+  if (wrap) wrap.hidden = count === 0;
+  const attachBtn = document.getElementById('attachImageBtn');
+  if (attachBtn) {
+    attachBtn.classList.toggle('has-files', count > 0);
+    attachBtn.title = count
+      ? `已选 ${count}/${MAX_IMAGE_ATTACHMENTS} 张（可拖动缩略图调整顺序）`
+      : '上传图片（也可直接粘贴或拖入）';
+  }
+  // 加了图却没开生图模式：这张图会被当「识图」发出去，对话模型只会描述它、不会改它。
+  // 直接把「生图」开关指出来 —— 判定权仍在用户，只是别让他白试一轮再被回一句「我改不了图」。
+  if (composeTray) {
+    composeTray.setHintOverride(count > 0 && !imageModeOn
+      ? `已选 ${count}/${MAX_IMAGE_ATTACHMENTS} 张 · 想按这些图出图 / 改图？点亮左侧「生图」再发送。`
+      : '');
+  }
+}
+
+function installComposerAttachments() {
+  const strip = document.getElementById('composeAttachStrip');
+  const hint = document.getElementById('composeAttachHint');
+  const pickBtn = document.getElementById('attachImageBtn');
+  const fileInput = document.getElementById('attachImageFile');
+  if (!strip || !pickBtn || !fileInput) return;
+
+  composeTray = createImageTray({
+    strip,
+    hint,
+    kind: 'attachment',
+    max: MAX_IMAGE_ATTACHMENTS,
+    label: '图片',
+    onChange: updateComposeAttachmentState,
+  });
+  updateComposeAttachmentState();
+
+  pickBtn.addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', event => {
+    composeTray.addFiles(event.target.files);
+    event.target.value = '';
+  });
+
+  // 粘贴：截图工具 / 网页右键复制图片都能用
+  document.addEventListener('paste', event => {
+    const files = extractImageFilesFromClipboard(event.clipboardData);
+    if (!files.length) return;
+    const target = event.target;
+    const isOtherEditor = target instanceof HTMLElement
+      && target.id !== 'userInput'
+      && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable);
+    if (isOtherEditor) return;      // 别抢讨论框、编辑框的粘贴
+    event.preventDefault();
+    composeTray.addFiles(files);
+  });
+
+  // 拖入消息区
+  const dropZone = document.getElementById('chatScroll');
+  if (dropZone) {
+    dropZone.addEventListener('dragover', event => {
+      if (!dragHasFiles(event.dataTransfer)) return;
+      event.preventDefault();
+      dropZone.classList.add('drop-active');
+    });
+    dropZone.addEventListener('dragleave', event => {
+      if (event.target === dropZone) dropZone.classList.remove('drop-active');
+    });
+    dropZone.addEventListener('drop', event => {
+      if (!dragHasFiles(event.dataTransfer)) return;
+      event.preventDefault();
+      dropZone.classList.remove('drop-active');
+      composeTray.addFiles(extractImageFilesFromDataTransfer(event.dataTransfer));
+    });
+  }
+}
+
+/** 附件清理：只淘汰没被任何消息引用的旧附件/参考图 */
+function collectReferencedImageIds() {
+  const ids = new Set();
+  getConversations().forEach(conv => {
+    (conv.messages || []).forEach(message => {
+      (message.images || []).forEach(ref => { if (ref?.id) ids.add(String(ref.id)); });
+    });
+  });
+  return ids;
+}
+
+/** 画图配置 + 画图模型两个下拉，与侧栏「对话配置 + 模型」同款交互。 */
+function renderImageConfigSelects() {
+  const configSelect = document.getElementById('imageConfigSelect');
+  const modelSelect = document.getElementById('imageModelSelect');
+  const hint = document.getElementById('imageConfigHint');
+  if (!configSelect || !modelSelect) return;
+
+  ensureImageConfigs();
+  const configs = getImageConfigs();
+  const activeId = getActiveImageConfigId();
+  configSelect.innerHTML = configs.map(c =>
+    `<option value="${escapeHtml2(c.id)}" ${c.id === activeId ? 'selected' : ''}>${escapeHtml2(c.name)}</option>`
+  ).join('') || '<option>无配置</option>';
+
+  const models = getActiveImageModels();
+  const preferred = getDefaultImageModel();
+  if (!models.length) {
+    modelSelect.innerHTML = '<option>请先添加模型</option>';
+    modelSelect.disabled = true;
+  } else {
+    modelSelect.disabled = false;
+    modelSelect.innerHTML = models.map(model =>
+      `<option value="${escapeHtml2(model)}" ${model === preferred ? 'selected' : ''}>${escapeHtml2(model)}</option>`
+    ).join('');
+  }
+
+  if (hint) {
+    const cfg = getActiveImageConfig();
+    hint.textContent = cfg?.key
+      ? `当前：${cfg.name} · ${cfg.apiType === 'gemini' ? 'Gemini 原生 API' : cfg.url}`
+      : '这个画图配置还没填 API Key —— 去「设置 → 画图模型」补上。';
+  }
+}
+
+/** 当前生图页选中的画图模型。 */
+function getSelectedImageModel() {
+  return document.getElementById('imageModelSelect')?.value || getDefaultImageModel();
+}
+
+/* ------------------------------------------------------------
+   输入框里的「生图」开关
+   ------------------------------------------------------------
+   只存在内存里：刷新后默认关闭。宁可能用再打开一次，也不要
+   「昨天开着忘关、今天每句话都出图」。
+   ------------------------------------------------------------ */
+let imageModeOn = false;
+
+function updateGenModeUi() {
+  const btn = document.getElementById('genModeBtn');
+  const input = document.getElementById('userInput');
+  if (btn) {
+    btn.classList.toggle('active', imageModeOn);
+    btn.setAttribute('aria-pressed', String(imageModeOn));
+    const cfgName = getActiveImageConfig()?.name || '画图配置';
+    const model = getSelectedImageModel() || '默认模型';
+    btn.title = imageModeOn
+      ? `生图模式已打开：发送的内容会直接交给画图模型（${cfgName} · ${model}）`
+      : '生图模式：打开后发送的内容直接交给画图模型';
+  }
+  document.querySelector('.input-wrapper')?.classList.toggle('gen-mode', imageModeOn);
+  if (input) {
+    // 窄屏这行会被截断，所以把关键信息放前面
+    input.placeholder = imageModeOn
+      ? '描述想要的画面…（生图模式）'
+      : '输入消息...（可粘贴或拖入图片）';
+  }
+  // 开关状态变了，附件条的提示文案（「点亮生图」）要跟着刷新
+  updateComposeAttachmentState();
+}
+
+function setImageMode(on, { announce = true } = {}) {
+  imageModeOn = Boolean(on);
+  updateGenModeUi();
+  if (!announce) return;
+  if (!imageModeOn) {
+    setStatus(true, '已关闭生图模式，恢复普通聊天');
+    return;
+  }
+  if (!isImageConfigReady()) {
+    setStatus(false, '生图模式已打开，但画图配置还没填 API Key（设置 → 画图模型）');
+    return;
+  }
+  setStatus(true, `生图模式已打开 · 用「${getActiveImageConfig()?.name || '画图配置'}」的 ${getSelectedImageModel() || '默认模型'} 出图`);
+}
+
+
+function formatImageMeta(record) {
+  const size = record.width && record.height ? `${record.width}×${record.height}` : '';
+  // ⚠️ 生图记录的 record.size 是「请求尺寸字符串」（如 'auto' / '1024x1024'），
+  // 不是字节数 —— 字节数只认 bytes / blob.size / 数字型 size，否则会显示成 0 B。
+  const bytes = Number(record.bytes || record.blob?.size || (typeof record.size === 'number' ? record.size : 0));
+  const kindLabel = record.kind === 'attachment' ? '对话附件'
+    : record.kind === 'reference' ? '参考图' : '';
+  const time = record.createdAt ? new Date(record.createdAt).toLocaleString('zh-CN') : '';
+  return [record.model || '', kindLabel, size, bytes ? formatBytes(bytes) : '', time].filter(Boolean).join(' · ');
+}
+
+async function loadImageHistory() {
+  try {
+    imageHistoryItems = await getAllStoredImageHistory();
+  } catch (error) {
+    imageHistoryItems = [];
+    console.error('loadImageHistory failed:', error);
+  }
+}
+
+function renderImageHistory() {
+  const list = document.getElementById('imageHistory');
+  const hint = document.getElementById('imageHistoryHint');
+  const clearBtn = document.getElementById('imageClearHistoryBtn');
+  if (!list) return;
+  if (!imageHistoryItems.length) {
+    list.innerHTML = '';
+    if (hint) hint.hidden = false;
+    if (clearBtn) clearBtn.hidden = true;
+    return;
+  }
+  if (hint) hint.hidden = true;
+  if (clearBtn) clearBtn.hidden = false;
+  list.innerHTML = imageHistoryItems.map(record => `
+    <button class="image-thumb" type="button" data-image-open="${record.id}" title="${escapeHtml2(record.prompt || '')}">
+      <img alt="" loading="lazy">
+    </button>`).join('');
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) if (entry.isIntersecting) {
+      const img = entry.target;
+      observer.unobserve(img);
+      ensureImage(img.parentElement.dataset.imageOpen).then(url => { if (url) img.src = url; });
+    }
+  });
+  list.querySelectorAll('img').forEach(img => observer.observe(img));
+}
+
+function renderImageReference() {
+  const clearBtn = document.getElementById('imageRefClearBtn');
+  imageRefTray?.render();
+  if (clearBtn) clearBtn.hidden = (imageRefTray?.count?.() || 0) === 0;
+}
+
+function renderImagePage() {
+  renderImageConfigSelects();
+  renderImageReference();
+  renderImageHistory();
+}
+
+/** 把附件条目换成能直接喂给画图/对话接口的 { mime, base64 } */
+async function resolveAttachmentPayloads(items) {
+  return loadImagePayloads((items || []).map(item => item.id));
+}
+
+/** 参考图入库：某个已生成的图直接当参考图用（查看器里的「作为参考图」） */
+async function addImageRecordAsReference(record) {
+  if (!record || !imageRefTray) return;
+  if (imageRefTray.count() >= MAX_IMAGE_ATTACHMENTS) {
+    imageRefTray.setError(`参考图最多 ${MAX_IMAGE_ATTACHMENTS} 张，先移除一张。`);
+    return;
+  }
+  const file = new File([record.blob], record.name || `${record.id}.png`, { type: record.mime || 'image/png' });
+  await imageRefTray.addFiles([file]);
+  imageRefTray.setError('');
+  renderImageReference();
+  switchRightPanelPage('image');
+  setImageStatus('已加入参考图，写好提示词即可图生图。');
+}
+
+/** 打开大图查看器。对话里的图片（含用户上传的附件）可能还没进历史列表，这里补齐。 */
+async function openImageViewer(id) {
+  let record = imageHistoryItems.find(item => item.id === id) || null;
+  if (!record?.blob) {
+    try { record = await getStoredImage(id); } catch { record = null; }
+    // 附件/参考图不进「生图历史」，别污染列表
+    if (record && !record.kind && !imageHistoryItems.some(item => item.id === record.id)) {
+      imageHistoryItems = [record, ...imageHistoryItems];
+      renderImageHistory();
+    }
+  }
+  if (!record) { setImageStatus('这张图片已经不在了', true); return; }
+  imageViewerId = id;
+  imageViewerRecord = record;
+  const img = document.getElementById('imageViewerImg');
+  if (img) img.src = primeImage(id, record.blob);
+  const title = document.getElementById('imageViewerTitle');
+  if (title) title.textContent = record.prompt ? record.prompt.slice(0, 60) : (record.name || '图片');
+  const meta = document.getElementById('imageViewerMeta');
+  if (meta) meta.textContent = formatImageMeta(record);
+  // 你上传的图片不给「删除 / 再生成」：删了消息里就成破图，也没有提示词可复用
+  const isUserImage = Boolean(record.kind);
+  const deleteBtn = document.getElementById('imageViewerDeleteBtn');
+  const regenBtn = document.getElementById('imageViewerRegenBtn');
+  if (deleteBtn) deleteBtn.hidden = isUserImage;
+  if (regenBtn) regenBtn.hidden = isUserImage;
+  showModal('imageViewerModal');
+}
+
+function closeImageViewer() {
+  imageViewerId = null;
+  hideModal('imageViewerModal');
+}
+
+async function deleteImageRecord(id) {
+  try {
+    await deleteStoredImage(id);
+  } catch (error) {
+    setImageStatus(`删除失败：${error.message}`, true);
+    return;
+  }
+  releaseImage(id);
+  imageHistoryItems = imageHistoryItems.filter(item => item.id !== id);
+  renderImageHistory();
+}
+
+async function clearImageHistory() {
+  const confirmed = await appDialog.confirm(`将删除本机保存的全部 ${imageHistoryItems.length} 张生图记录，无法恢复。`, { title: '清空生图历史？', confirmText: '清空', danger: true });
+  if (!confirmed) return;
+  const ids = imageHistoryItems.map(item => item.id);
+  imageHistoryItems = [];
+  ids.forEach(releaseImage);
+  renderImageHistory();
+  for (const id of ids) {
+    try { await deleteStoredImage(id); } catch { /* 单张失败不影响其余 */ }
+  }
+  setImageStatus('生图历史已清空');
+}
+
+async function saveImageToDisk(record) {
+  if (!record) return;
+  const ext = (record.mime || 'image/png').split('/')[1] || 'png';
+  const name = `ai-chat-image-${record.id}.${ext === 'jpeg' ? 'jpg' : ext}`;
+  if (window.AndroidExport && typeof window.AndroidExport.begin === 'function') {
+    try {
+      const base64 = await blobToBase64(record.blob);
+      window.AndroidExport.begin(name, record.mime || 'image/png');
+      const chunkSize = 200000;
+      for (let index = 0; index < base64.length; index += chunkSize) {
+        window.AndroidExport.append(base64.slice(index, index + chunkSize));
+      }
+      window.AndroidExport.complete();
+      setImageStatus(`已保存到下载目录：${name}`);
+    } catch (error) {
+      try { window.AndroidExport.cancel(); } catch { /* 桥可能已断开 */ }
+      setImageStatus(`保存失败：${error.message}`, true);
+    }
+    return;
+  }
+  const url = URL.createObjectURL(record.blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  setImageStatus(`已开始下载：${name}`);
+}
+
+/**
+ * 生成图片并落库。只负责「请求 + 存 Blob + 登记 objectURL + 更新内存历史」，
+ * 不碰状态栏与查看器 —— 那些交给调用方（生图页 / 主页自动生图）自己决定。
+ */
+async function generateAndStoreImages({ prompt, model, size, count, references, ac, onError, onRetry }) {
+  const result = await generateImages({ prompt, model, size, count, references, ac, onRetry });
+  if (result.status !== 'success') {
+    return { status: result.status, records: [], error: result.error, durationMs: result.durationMs };
+  }
+  const created = [];
+  for (const image of result.images) {
+    const blob = new Blob([image.bytes], { type: image.mime || 'image/png' });
+    const { width, height } = await readImageSize(blob);
+    const record = {
+      id: generateId(),
+      blob,
+      mime: image.mime || 'image/png',
+      width,
+      height,
+      bytes: blob.size,
+      prompt,
+      model: result.model || model || '',
+      size: size || 'auto',
+      provider: result.provider || '',
+      revisedPrompt: image.revisedPrompt || '',
+      createdAt: Date.now(),
+    };
+    try {
+      await putStoredImage(record);
+    } catch (error) {
+      onError?.(`图片保存失败：${error.message}`);
+      continue;
+    }
+    primeImage(record.id, blob);
+    created.push(record);
+  }
+  if (created.length) {
+    imageHistoryItems = [...created, ...imageHistoryItems];
+    try { await trimStoredImages(IMAGE_HISTORY_LIMIT); } catch { /* 淘汰失败不阻塞展示 */ }
+    if (imageHistoryItems.length > IMAGE_HISTORY_LIMIT) {
+      imageHistoryItems.slice(IMAGE_HISTORY_LIMIT).forEach(item => releaseImage(item.id));
+      imageHistoryItems = imageHistoryItems.slice(0, IMAGE_HISTORY_LIMIT);
+    }
+    renderImageHistory();
+  }
+  return {
+    status: 'success',
+    records: created,
+    error: created.length ? '' : '没有拿到图片数据',
+    durationMs: result.durationMs,
+  };
+}
+
+/** 生图页的生成入口（自带状态栏与查看器）。 */
+async function runImageGeneration({ prompt, model, size, count, references }) {
+  if (imageAbortCtrl) {
+    setImageStatus('已有生成任务在进行，请先等待或停止。', true);
+    return;
+  }
+  const ac = new AbortController();
+  imageAbortCtrl = ac;
+  const generateBtn = document.getElementById('imageGenerateBtn');
+  const stopBtn = document.getElementById('imageStopBtn');
+  if (generateBtn) generateBtn.disabled = true;
+  if (stopBtn) stopBtn.hidden = false;
+  const referenceCount = Array.isArray(references) ? references.length : 0;
+  // 与主页一致：持续显示已耗时；重试时明确写出「连接失败、几秒后重试」
+  const startedAt = Date.now();
+  const progress = { text: referenceCount
+    ? `正在按 ${referenceCount} 张参考图生成…（大图可能要等一会儿）`
+    : '正在生成…（大图可能要等一会儿）' };
+  const paintProgress = () => {
+    const secs = Math.max(0, Math.round((Date.now() - startedAt) / 1000));
+    setImageStatus(`${progress.text}（已 ${secs}s）`);
+  };
+  paintProgress();
+  const progressTimer = window.setInterval(paintProgress, 1000);
+
+  try {
+    const outcome = await generateAndStoreImages({
+      prompt, model, size, count, references, ac,
+      onError: message => setImageStatus(message, true),
+      onRetry: ({ attempt, max, delayMs }) => {
+        progress.text = `连接不稳定，${Math.max(1, Math.round(delayMs / 1000))}s 后自动重试（${attempt}/${max}）`;
+        paintProgress();
+      },
+    });
+    if (outcome.status !== 'success' || !outcome.records.length) {
+      const raw = String(outcome.error || (outcome.status === 'aborted' ? '已停止生成' : '生成失败'));
+      const networkish = /无法连接|连接失败|网络|超时|timed?\s*out|failed to fetch|Proxy error|50[234]|429/i.test(raw);
+      setImageStatus(
+        networkish ? `${raw}（网络或服务端问题：已自动重试过，可稍后再试或勾选「使用 CORS 代理」）` : raw,
+        outcome.status !== 'aborted',
+      );
+      return;
+    }
+    setImageStatus(`已生成 ${outcome.records.length} 张，用时 ${(outcome.durationMs / 1000).toFixed(1)}s`);
+    await openImageViewer(outcome.records[0].id);
+  } finally {
+    window.clearInterval(progressTimer);
+    if (imageAbortCtrl === ac) imageAbortCtrl = null;
+    if (generateBtn) generateBtn.disabled = false;
+    if (stopBtn) stopBtn.hidden = true;
+  }
+}
+
+/* ------------------------------------------------------------
+   主页「生图模式」（手动开关）
+   ------------------------------------------------------------
+   判定权完全交给用户：输入框左侧的「生图」按钮打开后，发送的内容
+   直接交给画图模型，**不再经过对话模型判断**（早期版本让对话模型
+   猜要不要出图，它常把「我不会画图」误当「不需要画图」）。
+   带图片时即为图生图，按缩略图编号顺序当参考图。
+   ------------------------------------------------------------ */
+
+/**
+ * 主页生图模式的统一执行体 —— 「输入框发送」与「编辑用户消息后保存并重新生成」
+ * 两条路径都走它（2026-10-05 补：之前 __saveEdit → handleRegenerate 只走对话模型，
+ * 用户编辑完提示词却收到「我无法直接修改图片」，看着像生图坏了）。
+ * 只负责：计时/重试反馈 → 调画图模型 → 落库 → 往聊天区插一条图片消息 → 收尾。
+ * 调用方准备好 contentEl / group / ac（ac 必须已挂到 imageAbortCtrl 上）。
+ */
+async function runMainImageGeneration({ prompt, attachments = [], contentEl, group, ac }) {
+  const conversationId = getActiveConvId();
+  const saveImageReply = (text, reasoning, options) => addAiMessage(text, reasoning, { ...options, conversationId });
+  try {
+    contentEl.classList.add('streaming');
+    // 带了图 → 图生图：附件按编号顺序当参考图
+    const references = attachments.length ? await resolveAttachmentPayloads(attachments) : [];
+    const size = document.getElementById('imageSize')?.value || 'auto';
+    const imageModel = getSelectedImageModel();
+    logEvent('image', 'image_manual_request', {
+      promptLength: prompt.length,
+      references: references.length,
+      size,
+      model: imageModel,
+    }, `生图模式：直接出图（${references.length ? `参考图 ${references.length} 张` : '文生图'}）`);
+
+    contentEl.textContent = references.length
+      ? `正在按 ${references.length} 张参考图生成…`
+      : '正在生成图片…';
+    if (conversationId === getActiveConvId()) setStatus(true, contentEl.textContent);
+
+    // 生图动辄几十秒：持续显示已耗时，重试时明确写出「连接不稳定、几秒后重试」，
+    // 让用户能分清「还在跑」「在重试」和「已卡死」，而不是干等等到怀疑人生。
+    const startedAt = Date.now();
+    const progress = { text: contentEl.textContent };
+    const paintProgress = () => {
+      const secs = Math.max(0, Math.round((Date.now() - startedAt) / 1000));
+      const line = `${progress.text}（已 ${secs}s）`;
+      contentEl.textContent = line;
+      if (conversationId === getActiveConvId()) setStatus(true, line);
+    };
+    paintProgress();
+    const progressTimer = window.setInterval(paintProgress, 1000);
+
+    let outcome = { status: 'error', records: [], error: '', durationMs: 0 };
+    try {
+      outcome = await generateAndStoreImages({
+        prompt,
+        model: imageModel,
+        size,
+        count: 1,
+        references,
+        ac,
+        onRetry: ({ attempt, max, delayMs }) => {
+          progress.text = `连接不稳定，${Math.max(1, Math.round(delayMs / 1000))}s 后自动重试（${attempt}/${max}）`;
+          paintProgress();
+        },
+      });
+    } catch (error) {
+      outcome = { status: 'error', records: [], error: String(error?.message || error), durationMs: 0 };
+    } finally {
+      window.clearInterval(progressTimer);
+    }
+
+    group.remove();
+    if (ac.signal.aborted || outcome.status === 'aborted') {
+      saveImageReply('（已停止生图）');
+      if (conversationId === getActiveConvId()) renderChatMessages();
+      if (conversationId === getActiveConvId()) setStatus(true, '已停止');
+
+      return;
+    }
+    if (outcome.status !== 'success' || !outcome.records.length) {
+      const raw = String(outcome.error || '未知错误');
+      const networkish = /无法连接|连接失败|网络|超时|timed?\s*out|failed to fetch|Proxy error|50[234]|429/i.test(raw);
+      saveImageReply(`生图失败：${raw}${networkish ? '\n\n（看起来是网络或服务端问题：已自动重试过，仍失败可稍后再发一次，或在设置里勾选「使用 CORS 代理」）' : ''}`);
+      if (conversationId === getActiveConvId()) renderChatMessages();
+      if (conversationId === getActiveConvId()) setStatus(false, networkish ? '生图失败：网络或服务端问题' : '生图失败');
+
+      return;
+    }
+    const record = outcome.records[0];
+    saveImageReply('', null, { imageId: record.id, imagePrompt: record.prompt });
+    await flushConversationWrites();
+    if (conversationId === getActiveConvId()) renderChatMessages();
+    if (conversationId === getActiveConvId()) scrollToBottom({ force: true });
+    if (conversationId === getActiveConvId()) setStatus(true, `已生成图片，用时 ${(outcome.durationMs / 1000).toFixed(1)}s`);
+
+  } catch (error) {
+    group.remove();
+    if (conversationId === getActiveConvId()) setStatus(false, error.message || '图片处理失败');
+  } finally {
+    imageAbortCtrl = null;
+    finishTask(conversationId);
+  }
 }
 
 function renderAgentPage() {
@@ -1055,7 +1680,7 @@ function applyAgentDraft() {
   if (draftEl) draftEl.value = '';
   const think = document.getElementById('agentDetailThink');
   if (think) { think.textContent = ''; think.hidden = true; }
-  renderChatMessages();
+  if (conversationId === getActiveConvId()) renderChatMessages();
   renderConvList();
   renderAgentPage();
   renderAgentDetail();
@@ -1096,70 +1721,55 @@ function applyAgentResult() {
     return;
   }
   setAgentActionStatus('当前没有可写入的记忆候选，请先从草稿、现有正文或新增设定整理。', true);
-  setStatus(false, '当前没有可写入的记忆候选');
-}
+  setStatus(false, '当前没有可写入的记忆候选');}
 
 async function handleSendOrStop() {
   if (isDiscussionStreaming || agentAbortCtrl) {
     setStatus(false, agentAbortCtrl ? '请等待创作工作台任务结束后再继续正文' : '请等待讨论结束后再继续正文');
     return;
   }
-  // STOP: abort immediately
-  if (isStreaming && abortCtrl) {
-    abortCtrl.abort();
+  if (isStreaming()) return stopCurrent();
+
+  if (imageModeOn && imageAbortCtrl) return setStatus(false, '已有生图任务正在进行');
+  const text = getInputText();
+  const attachments = composeTray ? composeTray.getItems() : [];
+  const hasAttachments = attachments.length > 0;
+  if (!text.trim() && !hasAttachments) return;
+  if (imageModeOn && !text.trim()) {
+    setStatus(false, '生图模式：请先描述你想要的画面（图片只作为参考图）');
     return;
   }
 
-  const text = getInputText();
-  if (!text) return;
-
   // Add user message — versions of previous AI messages stay in storage
-  addUserMessage(text);
-  logEvent('operation', 'message_sent', { channel: 'main', length: text.length }, '发送正文消息');
+  // 图片只存引用 id（本体在 IndexedDB），消息里绝不塞 base64
+  addUserMessage(text, { images: attachments.map(item => ({ id: item.id, name: item.name, mime: item.mime })) });
+  logEvent('operation', 'message_sent', { channel: 'main', length: text.length, attachments: attachments.length }, '发送正文消息');
   clearInput();
+  // 附件已归消息引用，清空输入区但不能删图
+  if (composeTray) composeTray.clear({ keepStored: true });
   renderChatMessages();
   scrollToBottom({ force: true });   // 自己刚发出的消息，强制滚到底
   renderConvList();
 
-  await new Promise(r => requestAnimationFrame(r));
+
   const { thinkEl, thinkBlock, contentEl, group } = appendAiPlaceholder();
 
   // Create abort controller BEFORE the async call
   const ac = new AbortController();
-  abortCtrl = ac;
-  isStreaming = true;
-  setSendButtonStop();
+  if (imageModeOn) imageAbortCtrl = ac;
+  beginTask(ac);
   setStatus(true, '生成中...');
+
+  // 生图模式（手动开关）：开着就直接把内容交给画图模型，不做任何判断。
+  // 具体流程抽在 runMainImageGeneration()，因为「编辑后保存并重新生成」也要走同一条路。
+  if (imageModeOn) {
+    await runMainImageGeneration({ prompt: text, attachments, contentEl, group, ac });
+    return;
+  }
 
   // Main chat reads only the creative materials explicitly enabled for it.
   // Long-term rules and style templates remain exclusive to the creative workbench.
-  await sendMessage(getSelectedModel(), ac, {
-    onThink(thinkText) {
-      showThinkBlock(thinkBlock);
-      updateThinkText(thinkEl, thinkText);
-    },
-    onContent(fullText) {
-      updateStreamText(contentEl, fullText);
-    },
-    onDone(thinkText, fullText) {
-      finalizeStreamGroup(group, contentEl);
-      renderChatMessages();
-      setStatus(true, '就绪');
-      finishStream();
-    },
-    onError(msg) {
-      contentEl.textContent = '错误: ' + msg;
-      contentEl.classList.remove('streaming');
-      setStatus(false, '错误');
-      finishStream();
-    },
-    onAbort() {
-      finalizeStreamGroup(group, contentEl);
-      renderChatMessages();
-      setStatus(true, '已停止');
-      finishStream();
-    },
-  }, getChatParams(), withMainCreationContext({ conversationId: getActiveConvId(), requestKind: 'send', logLabel: '正文发送请求' }));
+  await runTextTask(getSelectedModel(), ac, getChatParams(), withMainCreationContext({ conversationId: getActiveConvId(), requestKind: 'send', logLabel: '正文发送请求' }));
 }
 
 // ---- Current conversation discussion ----
@@ -1303,7 +1913,7 @@ function isDiscussionRequestCurrent(requestId) {
 }
 
 function startDiscussionEdit(index) {
-  if (isStreaming || isDiscussionStreaming) return;
+  if (isStreaming() || isDiscussionStreaming) return;
   const messages = getDiscussionMessages();
   const message = messages[index];
   const wrap = document.querySelector(`#discussionDetailList .discussion-msg-wrap[data-discussion-index="${index}"]`);
@@ -1318,7 +1928,7 @@ function startDiscussionEdit(index) {
 }
 
 async function regenerateDiscussionFromUser() {
-  if (isStreaming || isDiscussionStreaming) return;
+  if (isStreaming() || isDiscussionStreaming) return;
   const stream = beginDiscussionStream('append');
   const requestId = stream.id;
   const ac = new AbortController();
@@ -1353,7 +1963,7 @@ async function regenerateDiscussionFromUser() {
 }
 
 async function regenerateDiscussion(index) {
-  if (isStreaming || isDiscussionStreaming) return;
+  if (isStreaming() || isDiscussionStreaming) return;
   const messages = getDiscussionMessages();
   if (messages[index]?.role !== 'ai') return;
   const stream = beginDiscussionStream('replace', index);
@@ -1417,7 +2027,7 @@ async function handleDiscussionSendOrStop(inputId = 'discussionInput') {
     discussionAbortCtrl.abort();
     return;
   }
-  if (isStreaming || agentAbortCtrl) {
+  if (isStreaming() || agentAbortCtrl) {
     setStatus(false, agentAbortCtrl ? '请等待创作工作台任务结束后再讨论' : '请等待正文生成结束后再讨论');
     return;
   }
@@ -1468,7 +2078,31 @@ async function handleDiscussionSendOrStop(inputId = 'discussionInput') {
 // ---- Regenerate ----
 
 async function handleRegenerate() {
-  if (isStreaming || isDiscussionStreaming) return;
+  if (isStreaming() || isDiscussionStreaming) return;
+
+  // 「编辑用户消息 → 保存并重新生成」也走这条路。生图模式开着时必须交给画图模型，
+  // 否则用户编辑完提示词，拿回来的还是对话模型那句「我无法直接修改图片」——
+  // 看起来就像生图坏了（2026-10-05 用户实际踩到）。
+  if (imageModeOn) {
+    if (imageAbortCtrl) return setStatus(false, '已有生图任务正在进行');
+    const latestUser = getActiveMessages().filter(m => m.role === 'user').pop();
+    const prompt = String(latestUser?.content || '').trim();
+    if (!prompt) {
+      setStatus(false, '生图模式：请先描述你想要的画面（图片只作参考图）');
+      return;
+    }
+    const attachments = Array.isArray(latestUser?.images) ? latestUser.images : [];
+    logEvent('operation', 'regenerate', { imageMode: true, attachments: attachments.length }, '生图模式：重新生成图片');
+
+    const { contentEl, group } = appendAiPlaceholder();
+    const ac = new AbortController();
+    imageAbortCtrl = ac;          // 与主页发送一致：挂 imageAbortCtrl，避免切后台被掐
+    beginTask(ac);
+    setStatus(true, '生成中...');
+    await runMainImageGeneration({ prompt, attachments, contentEl, group, ac });
+    return;
+  }
+
   logEvent('operation', 'regenerate', {}, '重新生成正文回复');
   // Do not send the response being regenerated back as context.
   // Previous AI versions are kept for viewing, but the API must only see
@@ -1480,35 +2114,12 @@ async function handleRegenerate() {
   // Keep the request alive even if the conversation has no earlier user turn;
   // sendMessage will still handle validation and report any real API error.
   // Don't remove old AI message — it becomes a version
-  await new Promise(r => requestAnimationFrame(r));
-  const { thinkEl, thinkBlock, contentEl, group } = appendAiPlaceholder();
+
+  appendAiPlaceholder();
   const ac = new AbortController();
-  abortCtrl = ac;
-  isStreaming = true;
-  setSendButtonStop();
+  beginTask(ac);
   setStatus(true, '重新生成中...');
-  await sendMessage(getSelectedModel(), ac, {
-    onThink(thinkText) { showThinkBlock(thinkBlock); updateThinkText(thinkEl, thinkText); },
-    onContent(fullText) { updateStreamText(contentEl, fullText); },
-    onDone(thinkText, fullText) {
-      finalizeStreamGroup(group, contentEl);
-      renderChatMessages();
-      setStatus(true, '就绪');
-      finishStream();
-    },
-    onError(msg) {
-      contentEl.textContent = '错误: ' + msg;
-      contentEl.classList.remove('streaming');
-      setStatus(false, '错误');
-      finishStream();
-    },
-    onAbort() {
-      finalizeStreamGroup(group, contentEl);
-      renderChatMessages();
-      setStatus(true, '已停止');
-      finishStream();
-    },
-  }, getChatParams(), withMainCreationContext({ requestMessages, requestKind: 'regenerate', logLabel: '正文重新生成请求' }));
+  await runTextTask(getSelectedModel(), ac, getChatParams(), withMainCreationContext({ requestMessages, requestKind: 'regenerate', logLabel: '正文重新生成请求' }));
 }
 
 // ---- Manual AI message editing ----
@@ -1516,7 +2127,7 @@ async function handleRegenerate() {
 let aiMessageEditContext = null;
 
 function openAiMessageEditDialog(rawIdx) {
-  if (isStreaming || isDiscussionStreaming || agentAbortCtrl) return;
+  if (isStreaming() || isDiscussionStreaming || agentAbortCtrl) return;
   const conversationId = getActiveConvId();
   const message = getActiveConv()?.messages?.[rawIdx];
   const input = document.getElementById('aiMessageEditInput');
@@ -1536,7 +2147,7 @@ function closeAiMessageEditDialog() {
 }
 
 async function saveAiMessageEdit() {
-  if (!aiMessageEditContext || isStreaming || isDiscussionStreaming || agentAbortCtrl) return;
+  if (!aiMessageEditContext || isStreaming() || isDiscussionStreaming || agentAbortCtrl) return;
   const input = document.getElementById('aiMessageEditInput');
   const content = normalizeVisibleNewlines(input?.value || '').trim();
   if (!content) {
@@ -1574,7 +2185,7 @@ async function saveAiMessageEdit() {
 let revisionContext = null;
 
 function openRevisionDialog(rawIdx) {
-  if (isStreaming || isDiscussionStreaming) return;
+  if (isStreaming() || isDiscussionStreaming) return;
   const conv = getActiveConv();
   const msg = conv?.messages?.[rawIdx];
   if (!msg || msg.role !== 'ai') return;
@@ -1595,7 +2206,7 @@ function closeRevisionDialog() {
 }
 
 async function submitRevision() {
-  if (!revisionContext || isStreaming || isDiscussionStreaming) return;
+  if (!revisionContext || isStreaming() || isDiscussionStreaming) return;
   const request = document.getElementById('revisionInput')?.value.trim();
   if (!request) return;
   const { rawIdx, original } = revisionContext;
@@ -1603,36 +2214,13 @@ async function submitRevision() {
   // do not also send the target assistant message in the conversation history.
   const source = getVisibleMessagesThrough(rawIdx - 1).map(m => ({ ...m }));
   closeRevisionDialog();
-  await new Promise(r => requestAnimationFrame(r));
-  const { thinkEl, thinkBlock, contentEl, group } = appendAiPlaceholder();
+
+  appendAiPlaceholder();
   const ac = new AbortController();
-  abortCtrl = ac;
-  isStreaming = true;
-  setSendButtonStop();
+  beginTask(ac);
   setStatus(true, '修订中...');
   const instruction = `请修订下面这段小说内容。只按“修改要求”处理，尽量保留原文的剧情、人物关系、叙事视角、语气、节奏和其他未被要求修改的内容。直接输出修订后的完整文本，不要解释修改过程。\n\n原文：\n---\n${original}\n---\n\n修改要求：\n${request}`;
-  await sendMessage(getSelectedModel(), ac, {
-    onThink(thinkText) { showThinkBlock(thinkBlock); updateThinkText(thinkEl, thinkText); },
-    onContent(fullText) { updateStreamText(contentEl, fullText); },
-    onDone(thinkText, fullText) {
-      finalizeStreamGroup(group, contentEl);
-      renderChatMessages();
-      setStatus(true, '就绪');
-      finishStream();
-    },
-    onError(msg) {
-      contentEl.textContent = '错误: ' + msg;
-      contentEl.classList.remove('streaming');
-      setStatus(false, '修订失败');
-      finishStream();
-    },
-    onAbort() {
-      finalizeStreamGroup(group, contentEl);
-      renderChatMessages();
-      setStatus(true, '已停止');
-      finishStream();
-    },
-  }, getChatParams(), withMainCreationContext({ requestMessages: source, instruction, reviseIndex: rawIdx, requestKind: 'revise', logLabel: '正文修订请求' }));
+  await runTextTask(getSelectedModel(), ac, getChatParams(), withMainCreationContext({ requestMessages: source, instruction, reviseIndex: rawIdx, requestKind: 'revise', logLabel: '正文修订请求' }));
 }
 
 // ---- Edit message ----
@@ -1717,7 +2305,7 @@ window.__cancelEdit = function(renderIdx) {
 // ---- Conversation switching (blocked during stream) ----
 
 async function handleFork(rawMessageIndex) {
-  if (isStreaming || isDiscussionStreaming || agentAbortCtrl) return;
+  if (isStreaming() || isDiscussionStreaming || agentAbortCtrl) return;
   const source = getActiveConv();
   if (!source) return;
 
@@ -1742,7 +2330,7 @@ async function handleFork(rawMessageIndex) {
 }
 
 async function renameConversation(id) {
-  if (isStreaming || isDiscussionStreaming) return;
+  if (isStreaming() || isDiscussionStreaming) return;
   const conv = getConversations().find(item => item.id === id);
   if (!conv) return;
   const title = await appDialog.prompt('输入一个便于识别的对话名称。', conv.title || '新对话', { title: '重命名对话', inputLabel: '对话名称', confirmText: '保存' });
@@ -1762,8 +2350,10 @@ async function renameConversation(id) {
 }
 
 function safeSwitchConv(id) {
-  if (isStreaming || isDiscussionStreaming || agentAbortCtrl) {
-    setStatus(false, '生成、讨论或创作任务进行中，暂时不能切换会话');
+  // 正文生成中允许切换：内容一直由 chat-engine 写进存储，切回来能看到进度。
+  // 讨论 / 创作任务的状态还没做同样的解耦，仍然要等它们结束。
+  if (isDiscussionStreaming || agentAbortCtrl) {
+    setStatus(false, '讨论或创作任务进行中，暂时不能切换会话');
     return;
   }
   persistAgentWorkspace();
@@ -1775,11 +2365,12 @@ function safeSwitchConv(id) {
   renderDiscussionViews();
   renderAgentPage();
   renderAgentDetail();
+  syncStreamUi();
 }
 
 function safeNewChat() {
-  if (isStreaming || isDiscussionStreaming || agentAbortCtrl) {
-    setStatus(false, '生成、讨论或创作任务进行中，暂时不能新建会话');
+  if (isDiscussionStreaming || agentAbortCtrl) {
+    setStatus(false, '讨论或创作任务进行中，暂时不能新建会话');
     return;
   }
   persistAgentWorkspace();
@@ -1791,6 +2382,7 @@ function safeNewChat() {
   renderDiscussionViews();
   renderAgentPage();
   renderAgentDetail();
+  syncStreamUi();
 }
 
 // ---- Config select change ----
@@ -1836,7 +2428,7 @@ function downloadExport(content, filename, mimeType) {
 }
 
 function isDataMutationBlocked(action = '修改数据') {
-  if (!isStreaming && !isDiscussionStreaming && !agentAbortCtrl) return false;
+  if (!hasTasks() && !isDiscussionStreaming && !agentAbortCtrl) return false;
   setStatus(false, `生成、讨论或创作任务进行中，暂时不能${action}`);
   return true;
 }
@@ -1886,14 +2478,14 @@ function handleImportFile(e) {
       if (!data.configs && !data.conversations) throw new Error('无效的备份文件');
       const confirmed = await appDialog.confirm('导入会替换当前全部配置、会话、日志、本地快照和界面设置，现有数据将无法自动恢复。', { title: '导入并替换全部数据？', confirmText: '继续导入', danger: true });
       if (!confirmed || isDataMutationBlocked('导入并替换数据')) return;
-      localStorage.setItem(KEYS.CONFIGS, JSON.stringify(data.configs || []));
-      localStorage.setItem(KEYS.ACTIVE_CONFIG, data.activeConfig || '');
+      if (Array.isArray(data.configs)) localStorage.setItem(KEYS.CONFIGS, JSON.stringify(data.configs));
+      if (typeof data.activeConfig === 'string' && data.activeConfig) localStorage.setItem(KEYS.ACTIVE_CONFIG, data.activeConfig);
       if (data.params && typeof data.params === 'object') localStorage.setItem('ai_chat_params', JSON.stringify(data.params));
       if (typeof data.theme === 'string' && data.theme) localStorage.setItem(THEME_KEY, data.theme);
       if (data.readingSettings && typeof data.readingSettings === 'object') localStorage.setItem(READING_KEY, JSON.stringify(data.readingSettings));
       if (data.logSettings && typeof data.logSettings === 'object') saveLogSettings(data.logSettings);
       if (data.syncSettings && typeof data.syncSettings === 'object') localStorage.setItem('ai_chat_sync_settings', JSON.stringify(data.syncSettings));
-      await replaceConversations(data.conversations || [], data.activeConv || '');
+      if (Array.isArray(data.conversations)) await replaceConversations(data.conversations, data.activeConv || '');
       if (data.logs && typeof data.logs === 'object') await importLogsData(data.logs);
       if (Array.isArray(data.snapshots)) {
         for (const snapshot of data.snapshots) {
@@ -2010,7 +2602,7 @@ async function handleConvClick(e) {
   if (e.target.closest('[data-action="rename"]')) {
     renameConversation(id);
   } else if (e.target.closest('[data-action="delete"]')) {
-    if (isStreaming || isDiscussionStreaming || agentAbortCtrl) { setStatus(false, '生成、讨论或创作任务进行中，暂时不能删除会话'); return; }
+    if (hasTasks() || isDiscussionStreaming || agentAbortCtrl) { setStatus(false, '生成、讨论或创作任务进行中，暂时不能删除会话'); return; }
     const conv = getConversations().find(item => item.id === id);
     const confirmed = await appDialog.confirm(`“${conv?.title || '新对话'}”及其讨论和创作资料将被永久删除。`, { title: '删除对话？', confirmText: '删除', danger: true });
     if (!confirmed) return;
@@ -2183,7 +2775,7 @@ function switchDataCenterConversation() {
     renderDataCenter();
     return;
   }
-  if (isStreaming || isDiscussionStreaming || agentAbortCtrl) {
+  if (hasTasks() || isDiscussionStreaming || agentAbortCtrl) {
     setStatus(false, '生成、讨论或创作任务进行中，暂时不能切换会话');
     renderDataCenter();
     return;
@@ -2281,139 +2873,7 @@ async function clearDataCenterMemory() {
   persistConversations(); renderAgentPage(); renderDataCenter();
 }
 
-// ---- Logs modal ----
-
-let allLogs = [];
-
-function escapeLogText(text) {
-  const el = document.createElement('div');
-  el.textContent = String(text ?? '');
-  return el.innerHTML;
-}
-
-function formatLogDetails(details) {
-  if (!details || typeof details !== 'object' || !Object.keys(details).length) return '';
-  try { return JSON.stringify(details); } catch { return ''; }
-}
-
-function formatCachePercent(value) {
-  return Number.isFinite(value) ? `${(value * 100).toFixed(1)}%` : '暂无数据';
-}
-
-function formatTokenCount(value) {
-  return Number.isFinite(Number(value)) ? Math.max(0, Number(value)).toLocaleString('zh-CN') : '0';
-}
-
-function renderCacheStats() {
-  const content = document.getElementById('cacheStatsContent');
-  const summaryText = document.getElementById('cacheStatsSummaryText');
-  if (!content || !summaryText) return;
-  const summary = summarizeCacheUsage(allLogs);
-  const availability = summary.measurableRequests
-    ? `服务商提供了 ${summary.measurableRequests} 次可统计数据`
-    : summary.completedRequests
-      ? '服务商尚未提供可识别的缓存统计'
-      : '暂无已完成的模型请求';
-  summaryText.textContent = summary.measurableRequests
-    ? `${summary.hitRequests}/${summary.measurableRequests} 次命中 · ${formatCachePercent(summary.requestHitRate)}`
-    : availability;
-  content.innerHTML = `<div class="cache-stats-heading"><div><span>${escapeLogText(availability)}</span></div><small>只统计服务商实际返回的数据</small></div>
-    <div class="cache-stats-grid">
-      <div class="cache-stat"><span>可统计请求</span><strong>${formatTokenCount(summary.measurableRequests)}</strong></div>
-      <div class="cache-stat"><span>命中请求</span><strong>${formatTokenCount(summary.hitRequests)}</strong></div>
-      <div class="cache-stat"><span>请求命中率</span><strong>${formatCachePercent(summary.requestHitRate)}</strong></div>
-      <div class="cache-stat"><span>总输入 Tokens</span><strong>${formatTokenCount(summary.totalInputTokens)}</strong></div>
-      <div class="cache-stat"><span>缓存读取 Tokens</span><strong>${formatTokenCount(summary.cachedReadTokens)}</strong></div>
-      <div class="cache-stat"><span>Token 复用率</span><strong>${formatCachePercent(summary.tokenReuseRate)}</strong></div>
-    </div>
-    <div class="cache-stats-note">未提供缓存字段的请求不计入命中率；缓存写入 Tokens 仅在服务商明确返回时累计${summary.cacheWriteTokens ? `，当前为 ${formatTokenCount(summary.cacheWriteTokens)}` : ''}。</div>`;
-}
-
-function renderLogs() {
-  const list = document.getElementById('logsList');
-  const filter = document.getElementById('logFilter').value;
-  const logs = filter === 'all' ? allLogs : allLogs.filter(item => item.kind === filter);
-  if (!logs.length) {
-    list.innerHTML = '<div class="logs-empty">暂无匹配日志</div>';
-    return;
-  }
-  list.innerHTML = [...logs].reverse().map(item => {
-    const detail = formatLogDetails(item.details);
-    const content = [item.message, detail].filter(Boolean).join(detail && item.message ? ' · ' : '');
-    const logId = String(item.id || '');
-    const index = allLogs.indexOf(item);
-    const detailBadge = item.contentMode === 'full' && item.payload?.detailAvailable !== false
-      ? '<span class="log-detail-badge">完整</span>'
-      : '<span class="log-detail-badge summary">摘要</span>';
-    return `<div class="log-entry clickable" data-log-id="${escapeLogText(logId)}" data-log-index="${index}" role="button" tabindex="0" title="点击查看日志详情">
-      <span class="log-time">${escapeLogText(item.time || '')}</span>
-      <span class="log-kind">${escapeLogText(item.kind || 'operation')}</span>
-      <span class="log-content"><span class="log-event">${escapeLogText(item.event || '')}</span>${escapeLogText(content)}${detailBadge}</span>
-    </div>`;
-  }).join('');
-}
-
-async function refreshLogs() {
-  const list = document.getElementById('logsList');
-  list.innerHTML = '<div class="logs-empty">正在读取日志…</div>';
-  try {
-    allLogs = await getLogs();
-    renderCacheStats();
-    renderLogs();
-  } catch (error) {
-    list.innerHTML = `<div class="logs-empty">读取本机日志失败：${escapeLogText(error?.message || '存储不可用')}</div>`;
-  }
-}
-
-function openLogs() {
-  showModal('logsModal');
-  refreshLogs();
-}
-
-function closeLogs() {
-  closeLogDetail();
-  hideModal('logsModal');
-}
-
-function openLogDetail(index, id = '') {
-  const entry = id
-    ? allLogs.find(item => String(item?.id || '') === String(id))
-    : allLogs[index];
-  if (!entry) return;
-  closeLogDetail();
-  const title = document.getElementById('logDetailTitle');
-  const meta = document.getElementById('logDetailMeta');
-  const body = document.getElementById('logDetailBody');
-  title.textContent = entry.event || '日志详情';
-  meta.textContent = [entry.time, entry.kind].filter(Boolean).join(' · ');
-
-  const details = entry.details && typeof entry.details === 'object' ? entry.details : {};
-  const payload = entry.payload && typeof entry.payload === 'object' ? entry.payload : {};
-  const fullAvailable = entry.contentMode === 'full' && payload.detailAvailable !== false;
-  const sections = [];
-  if (entry.message) {
-    sections.push(`<section class="log-detail-section"><h4>说明</h4><div class="log-detail-empty">${escapeLogText(entry.message)}</div></section>`);
-  }
-  if (Object.keys(details).length) {
-    sections.push(`<section class="log-detail-section"><h4>摘要数据</h4><pre class="log-detail-code">${escapeLogText(JSON.stringify(details, null, 2))}</pre></section>`);
-  }
-  if (payload.request) {
-    sections.push(`<section class="log-detail-section"><h4>发送内容或摘要</h4><pre class="log-detail-code">${escapeLogText(JSON.stringify(payload.request, null, 2))}</pre></section>`);
-  }
-  if (payload.response) {
-    sections.push(`<section class="log-detail-section"><h4>收到内容或摘要</h4><pre class="log-detail-code">${escapeLogText(JSON.stringify(payload.response, null, 2))}</pre></section>`);
-  }
-  if (!payload.request && !payload.response) {
-    sections.push(`<div class="log-detail-empty">${fullAvailable ? '已开启完整记录，但本次请求没有可读取的模型输入输出内容。' : '这条日志只保存了事件摘要。请先开启“记录完整模型输入输出”，再发起新的模型请求；历史日志不会补录。'}</div>`);
-  }
-  body.innerHTML = sections.join('');
-  body.scrollTop = 0;
-  showModal('logDetailModal');
-}
-
-function closeLogDetail() {
-  hideModal('logDetailModal');
-}
+const { renderLogs, refreshLogs, openLogs, closeLogs, openLogDetail, closeLogDetail, clearAllLogs, renderCacheStats, escapeLogText, formatTokenCount } = createLogPanel({ showModal, hideModal, appDialog });
 
 const READING_KEY = 'ai_chat_reading_settings';
 const readingDefaults = { fontSize: '16', lineHeight: '1.85', showThinking: '1' };
@@ -2607,72 +3067,9 @@ function closeDiscussionDetail() {
   hideModal('discussionDetailModal');
 }
 
-async function clearAllLogs() {
-  const kind = document.getElementById('logCleanupKind')?.value || 'all';
-  const daysValue = document.getElementById('logCleanupDays')?.value || '';
-  const beforeDays = daysValue ? Number(daysValue) : null;
-  const scope = `${kind === 'all' ? '全部类型' : kind}${beforeDays ? `、${beforeDays} 天前` : '、全部时间'}`;
-  const confirmed = await appDialog.confirm(`将清理${scope}的本机日志。此操作不会影响聊天数据，但日志无法恢复。`, { title: '清理运行日志？', confirmText: '清理', danger: true });
-  if (!confirmed) return;
-  const remaining = await clearLogs({ kind, beforeDays });
-  logEvent('operation', 'logs_cleaned', { kind, beforeDays, remaining }, `已按条件清理日志：${scope}`);
-  allLogs = await getLogs();
-  renderCacheStats();
-  renderLogs();
-}
+
 
 // ---- LAN sync ----
-
-function updateSyncStatus(text, error = false) {
-  const el = document.getElementById('syncStatus');
-  if (!el) return;
-  el.textContent = text;
-  el.classList.toggle('error', error);
-}
-
-function openSyncModal() {
-  const current = getSyncSettings();
-  document.getElementById('syncEnabled').checked = Boolean(current.enabled);
-  document.getElementById('syncMode').value = current.mode || 'two-way';
-  document.getElementById('syncServerUrl').value = current.serverUrl || '';
-  document.getElementById('syncToken').value = current.token || '';
-  updateSyncStatus(isSyncEnabled() ? '自动同步已启用，正在连接电脑服务。' : '未启用');
-  showModal('syncModal');
-}
-
-function closeSyncModal() { hideModal('syncModal'); }
-
-async function saveSyncModal() {
-  const next = {
-    enabled: document.getElementById('syncEnabled').checked,
-    mode: document.getElementById('syncMode').value,
-    serverUrl: document.getElementById('syncServerUrl').value.trim(),
-    token: document.getElementById('syncToken').value.trim(),
-  };
-  saveSyncSettings(next);
-  if (!next.enabled) {
-    updateSyncStatus('自动同步已关闭');
-    return;
-  }
-  try {
-    if (next.mode === 'push-only') {
-      await pushSnapshot();
-      updateSyncStatus('已连接：仅同步模式，正在上传本机数据');
-    } else {
-      const state = await syncNow();
-      if (next.mode === 'two-way' && Number(state.revision || 0) === 0) await syncNow({ pushFirst: true });
-      updateSyncStatus(next.mode === 'pull-only' ? '已连接：仅被同步模式，只接收电脑数据' : '已连接并完成双向同步');
-    }
-    logEvent('sync', 'manual_connected', { mode: next.mode }, '局域网同步已连接');
-  } catch (error) {
-    updateSyncStatus(error.message || '连接失败，请检查电脑地址和口令', true);
-  }
-}
-
-function applyRemoteSyncView() {
-  if (isStreaming || isDiscussionStreaming || agentAbortCtrl) return;
-  location.reload();
-}
 
 // ---- Event wiring ----
 
@@ -2695,27 +3092,7 @@ function wireEvents() {
   document.getElementById('appDialog').addEventListener('click', event => {
     if (event.target === event.currentTarget && activeDialog?.mode !== 'alert') settleAppDialog(activeDialog?.mode === 'prompt' ? null : false);
   });
-  document.getElementById('syncBtn').addEventListener('click', openSyncModal);
-  document.getElementById('closeSyncBtn').addEventListener('click', closeSyncModal);
-  document.getElementById('saveSyncBtn').addEventListener('click', saveSyncModal);
-  document.getElementById('syncNowBtn').addEventListener('click', async () => {
-    try {
-      const mode = getSyncSettings().mode;
-      if (mode === 'push-only') {
-        await pushSnapshot();
-        updateSyncStatus('已完成即时上传');
-      } else {
-        await syncNow();
-        updateSyncStatus(mode === 'pull-only' ? '已完成即时接收同步' : '已完成即时同步');
-      }
-    } catch (error) {
-      updateSyncStatus(error.message || '同步失败', true);
-    }
-  });
-  document.getElementById('syncModal').addEventListener('click', e => {
-    if (e.target === e.currentTarget) closeSyncModal();
-  });
-  window.addEventListener('ai-chat-sync-applied', applyRemoteSyncView);
+  bindSyncPanel({ showModal, hideModal, blocked: () => isDataMutationBlocked() || Boolean(imageAbortCtrl) });
   window.addEventListener('resize', () => {
     if (!isMobileLayout()) closeMobilePanels();
   });
@@ -2906,6 +3283,112 @@ function wireEvents() {
 
   document.getElementById('paramsPageTab').addEventListener('click', () => switchRightPanelPage('params'));
   document.getElementById('discussionPageTab').addEventListener('click', () => { switchRightPanelPage('discussion'); renderDiscussionViews(); });
+  document.getElementById('imagePageTab').addEventListener('click', () => { switchRightPanelPage('image'); renderImagePage(); });
+
+  // ---- 生图页 ----
+  document.getElementById('imageGenerateBtn').addEventListener('click', async () => {
+    const prompt = document.getElementById('imagePrompt').value.trim();
+    if (!prompt) { setImageStatus('请先输入提示词', true); return; }
+    // 参考图按编号顺序转成 base64（顺序 = 界面上的 1/2/3…）
+    const references = imageRefTray ? await resolveAttachmentPayloads(imageRefTray.getItems()) : [];
+    runImageGeneration({
+      prompt,
+      model: getSelectedImageModel(),
+      size: document.getElementById('imageSize').value || 'auto',
+      count: Number(document.getElementById('imageCount').value) || 1,
+      references,
+    });
+  });
+  document.getElementById('imageConfigSelect').addEventListener('change', e => {
+    activateImageConfig(e.target.value);
+    renderImageConfigSelects();
+    setImageStatus('已切换画图配置');
+  });
+  document.getElementById('imageModelSelect').addEventListener('change', e => {
+    const cfg = getActiveImageConfig();
+    if (cfg) cfg.defaultModel = e.target.value;
+    const hint = document.getElementById('imageConfigHint');
+    if (hint) hint.dataset.model = e.target.value;
+    setImageStatus(`画图模型：${e.target.value}`);
+  });
+  document.getElementById('settingsKindChatTab').addEventListener('click', () => setSettingsKind('chat'));
+  document.getElementById('settingsKindImageTab').addEventListener('click', () => setSettingsKind('image'));
+  document.getElementById('genModeBtn').addEventListener('click', () => {
+    setImageMode(!imageModeOn);
+    logEvent('operation', 'image_mode_toggled', { enabled: imageModeOn }, imageModeOn ? '打开生图模式' : '关闭生图模式');
+  });
+  installComposerAttachments();
+  document.getElementById('imageStopBtn').addEventListener('click', () => imageAbortCtrl?.abort());
+  document.getElementById('imagePrompt').addEventListener('keydown', e => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      document.getElementById('imageGenerateBtn').click();
+    }
+  });
+  // ---- 生图页参考图（图生图，可多张） ----
+  imageRefTray = createImageTray({
+    strip: document.getElementById('imageRefStrip'),
+    hint: document.getElementById('imageRefHint'),
+    kind: 'reference',
+    max: MAX_IMAGE_ATTACHMENTS,
+    label: '参考图',
+    onChange: () => {
+      const clearBtn = document.getElementById('imageRefClearBtn');
+      if (clearBtn) clearBtn.hidden = !imageRefTray.count();
+    },
+  });
+  document.getElementById('imageRefPickBtn').addEventListener('click', () => document.getElementById('imageRefFile').click());
+  document.getElementById('imageRefClearBtn').addEventListener('click', () => {
+    const had = imageRefTray.count();
+    imageRefTray.clear();
+    document.getElementById('imageRefFile').value = '';
+    if (had) setImageStatus('已清空参考图');
+  });
+  document.getElementById('imageRefFile').addEventListener('change', e => {
+    imageRefTray.addFiles(e.target.files);
+    e.target.value = '';
+    if (imageRefTray.count()) setImageStatus(`已选择 ${imageRefTray.count()} 张参考图（编号即顺序）`);
+  });
+  document.getElementById('imageHistory').addEventListener('click', e => {
+    const button = e.target.closest('[data-image-open]');
+    if (button) openImageViewer(button.dataset.imageOpen);
+  });
+  document.getElementById('imageClearHistoryBtn').addEventListener('click', clearImageHistory);
+  document.getElementById('closeImageViewerBtn').addEventListener('click', closeImageViewer);
+  document.getElementById('imageViewerModal').addEventListener('click', e => {
+    if (e.target === e.currentTarget) closeImageViewer();
+  });
+  document.getElementById('imageViewerSaveBtn').addEventListener('click', () => {
+    saveImageToDisk(imageViewerRecord);
+  });
+  document.getElementById('imageViewerUseRefBtn').addEventListener('click', () => {
+    const record = imageViewerRecord;
+    if (!record) return;
+    closeImageViewer();
+    addImageRecordAsReference(record);
+  });
+  document.getElementById('imageViewerDeleteBtn').addEventListener('click', async () => {
+    const record = imageViewerRecord;
+    if (!record || record.kind) return;
+    const confirmed = await appDialog.confirm('删除后无法恢复，生图历史里也会一起移除。', { title: '删除这张图片？', confirmText: '删除', danger: true });
+    if (!confirmed) return;
+    await deleteImageRecord(record.id);
+    closeImageViewer();
+    setImageStatus('图片已删除');
+  });
+  document.getElementById('imageViewerRegenBtn').addEventListener('click', () => {
+    const record = imageViewerRecord;
+    if (!record || record.kind) return;
+    closeImageViewer();
+    const promptEl = document.getElementById('imagePrompt');
+    if (promptEl) promptEl.value = record.prompt || '';
+    const modelSelect = document.getElementById('imageModelSelect');
+    if (modelSelect && record.model && [...modelSelect.options].some(option => option.value === record.model)) {
+      modelSelect.value = record.model;
+    }
+    switchRightPanelPage('image');
+    runImageGeneration({ prompt: record.prompt || '', model: getSelectedImageModel(), size: record.size || 'auto', count: 1, references: [] });
+  });
   document.getElementById('agentPageTab').addEventListener('click', () => { switchRightPanelPage('agent'); renderAgentPage(); });
   document.getElementById('agentApplyWorldviewToMain').addEventListener('change', e => {
     updateWritingAgentState({ applyWorldviewToMain: e.target.checked });
@@ -3141,7 +3624,7 @@ function wireEvents() {
     } else if (action === 'save-edit') {
       const textarea = btn.closest('.discussion-msg')?.querySelector('textarea');
       const text = textarea?.value.trim();
-      if (!text || isStreaming || isDiscussionStreaming) return;
+      if (!text || isStreaming() || isDiscussionStreaming) return;
       updateDiscussionMessage(index, text);
       truncateDiscussionAfter(index + 1);
       renderDiscussionViews();
@@ -3191,7 +3674,7 @@ function wireEvents() {
   document.getElementById('conversationManageDeleteBtn')?.addEventListener('click', async () => {
     const id = conversationMenuId;
     const conv = getConversations().find(item => item.id === id);
-    if (isStreaming || isDiscussionStreaming || agentAbortCtrl) { setStatus(false, '生成、讨论或创作任务进行中，暂时不能删除会话'); return; }
+    if (hasTasks() || isDiscussionStreaming || agentAbortCtrl) { setStatus(false, '生成、讨论或创作任务进行中，暂时不能删除会话'); return; }
     if (!id || !conv) return;
     closeConversationMenu();
     const confirmed = await appDialog.confirm(`“${conv.title || '新对话'}”及其讨论和创作资料将被永久删除。`, { title: '删除对话？', confirmText: '删除', danger: true });
@@ -3210,7 +3693,9 @@ function wireEvents() {
   document.getElementById('chatInner').addEventListener('click', e => {
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
-    if (btn.dataset.action === 'regenerate') {
+    if (btn.dataset.action === 'zoom-image') {
+      openImageViewer(btn.dataset.imageId);
+    } else if (btn.dataset.action === 'regenerate') {
       handleRegenerate();
     } else if (btn.dataset.action === 'copy') {
       const text = btn.dataset.text;
@@ -3223,7 +3708,7 @@ function wireEvents() {
         }, 2000);
       }).catch(() => {});
     } else if (btn.dataset.action === 'ver-prev' || btn.dataset.action === 'ver-next') {
-      if (isStreaming) return;
+      if (isStreaming()) return;
       try {
         const groups = getAllAiVersionGroups();
         if (!groups.length) return;
@@ -3238,7 +3723,7 @@ function wireEvents() {
         renderChatMessages();
       } catch(e) { console.error('ver-nav error:', e); }
     } else if (btn.dataset.action === 'ver-cycle') {
-      if (isStreaming) return;
+      if (isStreaming()) return;
       try {
         const groupStart = parseInt(btn.dataset.groupStart, 10);
         const groups = getAllAiVersionGroups();
@@ -3251,7 +3736,7 @@ function wireEvents() {
         renderChatMessages();
       } catch(e) { console.error('ver-cycle error:', e); }
     } else if (btn.dataset.action === 'edit') {
-      if (isStreaming) return;
+      if (isStreaming()) return;
       startEditMode(btn);
     } else if (btn.dataset.action === 'edit-ai') {
       openAiMessageEditDialog(parseInt(btn.dataset.rawIdx, 10));
@@ -3350,19 +3835,32 @@ function wireEvents() {
     document.getElementById('editDefaultModel').placeholder = e.target.value === 'gemini' ? '例如：gemini-2.5-flash' : '例如：gpt-4o';
     document.getElementById('editModels').placeholder = e.target.value === 'gemini' ? 'gemini-2.5-flash\ngemini-2.5-pro' : 'gpt-4o\ngpt-4o-mini';
   });
-  document.getElementById('closeSettingsBtn').addEventListener('click', closeSettings);
+  document.getElementById('closeSettingsBtn').addEventListener('click', () => {
+    closeSettings();
+    // 设置里可能改了画图配置/模型，关闭时同步生图页与自动生图提示
+    renderImageConfigSelects();
+    updateGenModeUi();
+  });
   updateGeminiConfigHint();
   updateGeminiSettingsVisibility();
 }
 
 // Boot — wrap each in try/catch so one failure doesn't kill everything
-document.addEventListener('DOMContentLoaded', async () => {
+const startApp = async () => {
   try {
     await init();
     wireEvents();
   } catch (error) {
     console.error('App startup failed:', error);
     setStatus(false, `本地数据加载失败：${error?.message || '未知错误'}`);
-    await appDialog.alert(`无法安全加载本地会话，因此应用没有进入可编辑状态。\n\n${error?.message || '未知错误'}\n\n旧 localStorage 数据仍保留，可在修复后重新迁移。`, { title: '本地数据加载失败' });
+    await appDialog.alert(`无法安全加载本地会话，请检查服务版本和磁盘空间。${error?.message || ''}`, { title: '本地数据加载失败' });
   }
-});
+};
+
+// ⚠️ main.js 现在由 boot.js 动态 import（它要先从磁盘回填设置），
+// 那时 DOMContentLoaded 可能已经触发过了 —— 只监听事件会永远不启动。
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', startApp, { once: true });
+} else {
+  startApp();
+}

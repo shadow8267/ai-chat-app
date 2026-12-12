@@ -1,201 +1,110 @@
-import { KEYS } from './constants.js';
-import { flushConversationWrites, getActiveConvId, getConversations, replaceConversations } from './conversation-manager.js';
+import { disk, diskImage, saveDiskImage, mergeNew, desktop, writeDelta } from './disk-store.js?v=1213';
+import { getStoredImage, putStoredImage, enqueueConversationChanges, putStoredSnapshot } from './conversation-store.js?v=1213';
+import { getConversations, getActiveConvId, flushConversationWrites } from './conversation-manager.js?v=1213';
+import { load, save } from './storage.js?v=1213';
+import { logEvent } from './logger.js?v=1213';
 
 const SETTINGS_KEY = 'ai_chat_sync_settings';
-const SYNC_KEYS = new Set([KEYS.CONFIGS, KEYS.ACTIVE_CONFIG, KEYS.ACTIVE_CONV, 'ai_chat_params']);
 const DEVICE_KEY = 'ai_chat_sync_device_id';
-const REVISION_KEY = 'ai_chat_sync_revision';
-let settings = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
-let deviceId = localStorage.getItem(DEVICE_KEY);
-let revision = Number(localStorage.getItem(REVISION_KEY) || 0);
-let timer = null;
-let polling = null;
-let applyingRemote = false;
-let syncPromise = null;
-let pushPromise = null;
-let resumeTimer = null;
 
-if (!deviceId) {
-  deviceId = `device-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-  localStorage.setItem(DEVICE_KEY, deviceId);
-}
+let settings = load(SETTINGS_KEY, {});
+let busy = false;
 
 function baseUrl() {
-  return String(settings.serverUrl || '').replace(/\/$/, '');
+  return String(settings.serverUrl || '').trim().replace(/\/+$/, '');
 }
 
 function headers() {
-  return { 'Content-Type': 'application/json', 'X-AI-Chat-Token': String(settings.token || '') };
+  const result = { 'X-AI-Chat-Workspace': settings.workspace === 'edge' ? 'edge' : 'chrome', 'Content-Type': 'application/json' };
+  const token = String(settings.token || '').trim();
+  if (token) result['X-AI-Chat-Token'] = token;
+  return result;
 }
 
-function rememberRevision(value) {
-  revision = Math.max(0, Number(value) || 0);
-  localStorage.setItem(REVISION_KEY, String(revision));
+export function getSyncSettings() {
+  return { ...settings, mode: settings.mode === 'push' ? 'push' : 'pull' };
 }
 
-function sanitizeConfigs(configs) {
-  return (Array.isArray(configs) ? configs : []).map(({ key, ...config }) => config);
+export function isSyncEnabled() {
+  return Boolean(settings.enabled && baseUrl());
 }
 
-async function snapshot() {
-  await flushConversationWrites();
-  return {
-    configs: sanitizeConfigs(JSON.parse(localStorage.getItem(KEYS.CONFIGS) || '[]')),
-    activeConfig: localStorage.getItem(KEYS.ACTIVE_CONFIG) || '',
-    conversations: structuredClone(getConversations()),
-    activeConv: getActiveConvId(),
-    params: JSON.parse(localStorage.getItem('ai_chat_params') || '{}'),
-  };
+export function getSyncServerUrl() {
+  return baseUrl();
 }
 
-async function applySnapshot(data) {
-  if (!data || typeof data !== 'object') return false;
-  applyingRemote = true;
-  try {
-    if (Array.isArray(data.conversations)) {
-      const localConvs = getConversations();
-      const remoteById = new Map(data.conversations.map(c => [c.id, c]));
-      const merged = [];
-      const seen = new Set();
-      for (const conv of localConvs) {
-        const rem = remoteById.get(conv.id);
-        if (rem) {
-          const localSize = Array.isArray(conv.messages) ? conv.messages.length : 0;
-          const remSize = Array.isArray(rem.messages) ? rem.messages.length : 0;
-          merged.push(remSize >= localSize ? rem : conv);
-        } else {
-          merged.push(conv);
-        }
-        seen.add(conv.id);
-      }
-      for (const conv of data.conversations) {
-        if (!seen.has(conv.id)) merged.push(conv);
-      }
-      await replaceConversations(merged, typeof data.activeConv === 'string' ? data.activeConv : getActiveConvId());
-    }
-    if (typeof data.activeConv === 'string') localStorage.setItem(KEYS.ACTIVE_CONV, data.activeConv);
-    if (Array.isArray(data.configs)) {
-      const localConfigs = JSON.parse(localStorage.getItem(KEYS.CONFIGS) || '[]');
-      const keysById = new Map(localConfigs.map(item => [item.id, item.key || '']));
-      localStorage.setItem(KEYS.CONFIGS, JSON.stringify(data.configs.map(item => ({ ...item, key: keysById.get(item.id) || '' }))));
-    }
-    if (typeof data.activeConfig === 'string') localStorage.setItem(KEYS.ACTIVE_CONFIG, data.activeConfig);
-    if (data.params && typeof data.params === 'object') localStorage.setItem('ai_chat_params', JSON.stringify(data.params));
-    return true;
-  } finally {
-    applyingRemote = false;
-  }
+export function getSyncHeaders() {
+  return headers();
 }
-
-function syncMode() {
-  return ['two-way', 'pull-only', 'push-only'].includes(settings.mode) ? settings.mode : 'two-way';
-}
-
-export function getSyncSettings() { return { ...settings, mode: syncMode() }; }
-export function isSyncEnabled() { return Boolean(settings.enabled && baseUrl() && settings.token); }
-export function getSyncServerUrl() { return baseUrl(); }
-export function getSyncHeaders() { return headers(); }
 
 export function saveSyncSettings(next) {
   settings = { ...settings, ...next, enabled: Boolean(next.enabled) };
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-  rememberRevision(0);
-  stopSync();
-  if (isSyncEnabled()) startSync();
+  save(SETTINGS_KEY, settings);
 }
 
-export async function syncNow({ pushFirst = false } = {}) {
-  if (!isSyncEnabled()) throw new Error('请先填写同步服务器地址和同步口令');
-  if (document.hidden) return { revision, paused: true };
-  if (syncPromise) return syncPromise;
-  syncPromise = (async () => {
-    if (syncMode() === 'push-only') return { revision, mode: 'push-only' };
-    if (pushFirst && syncMode() !== 'pull-only') await pushSnapshot();
-    let response;
-    try {
-      response = await fetch(`${baseUrl()}/api/sync`, { headers: headers(), cache: 'no-store' });
-    } catch {
-      throw new Error('无法连接电脑：请确认手机已连接同一 Wi-Fi、地址正确且电脑防火墙已放行 5200 端口');
-    }
-    if (!response.ok) throw new Error(response.status === 401 ? '同步口令错误' : `服务器错误 HTTP ${response.status}`);
-    const state = await response.json();
-    const nextRevision = Number(state.revision || 0);
-    if (nextRevision <= revision) return state;
-    rememberRevision(nextRevision);
-    if (state.updatedBy !== deviceId && await applySnapshot(state.data)) {
-      window.dispatchEvent(new CustomEvent('ai-chat-sync-applied'));
-    }
-    return state;
-  })();
+/** 本机所有 ai_chat_* 设置（排除同步自身和设备 ID） */
+function collectLocalSettings() {
+  const kv = {};
+  for (let i = 0; i < localStorage.length; i += 1) {
+    const key = localStorage.key(i);
+    if (!key || !key.startsWith('ai_chat_')) continue;
+    if (key === SETTINGS_KEY || key === DEVICE_KEY || /workspace|device_logs|conversations|snapshots|sync/.test(key)) continue;
+    const raw = localStorage.getItem(key);
+    try { kv[key] = JSON.parse(raw); } catch { kv[key] = raw; }
+  }
+  return kv;
+}
+
+async function transfer(push) {
+  if (!isSyncEnabled() || busy) throw new Error('请检查同步设置或等待上次同步完成');
+  busy = true;
+  const remote = { url: baseUrl(), headers: headers() };
   try {
-    return await syncPromise;
-  } finally {
-    syncPromise = null;
-  }
-}
-
-export async function pushSnapshot() {
-  if (!isSyncEnabled() || syncMode() === 'pull-only' || document.hidden) return;
-  if (pushPromise) return pushPromise;
-  pushPromise = (async () => {
-    let response;
-    try {
-      response = await fetch(`${baseUrl()}/api/sync`, { method: 'POST', headers: headers(), body: JSON.stringify({ deviceId, data: await snapshot() }) });
-    } catch {
-      throw new Error('无法连接电脑：请确认手机已连接同一 Wi-Fi、地址正确且电脑防火墙已放行 5200 端口');
+    await flushConversationWrites();
+    const local = structuredClone(getConversations());
+    const payload = await disk('all', undefined, remote);
+    const other = Object.values(payload.conversations);
+    const source = push ? local : other;
+    const added = mergeNew(source, push ? other : local);
+    const ids = new Set();
+    for (const conv of source) for (const msg of conv.messages) {
+      if (msg.imageId) ids.add(msg.imageId);
+      for (const ref of msg.images || []) if (ref.id) ids.add(ref.id);
     }
-    if (!response.ok) throw new Error(response.status === 401 ? '同步口令错误' : `服务器错误 HTTP ${response.status}`);
-    const state = await response.json();
-    rememberRevision(state.revision || revision);
-    return state;
-  })();
-  try {
-    return await pushPromise;
-  } finally {
-    pushPromise = null;
-  }
+    const remoteIndex = new Map((await disk('images', undefined, remote)).images.map(item => [item.id, item]));
+    let missing = 0;
+    for (const id of ids) {
+      const localImage = await getStoredImage(id);
+      const meta = remoteIndex.get(id);
+      if (meta && localImage) {
+        const bytes = await localImage.blob.arrayBuffer();
+        const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), n => n.toString(16).padStart(2, '0')).join('');
+        if (digest !== meta.sha256) throw new Error('图片编号冲突，已停止同步并保留双方原件');
+      } else if (push && localImage) await saveDiskImage(localImage, remote);
+      else if (!push && meta) await putStoredImage(await diskImage(id, remote));
+      else if (!meta && !localImage) missing++;
+    }
+    const localKV = collectLocalSettings();
+    const kv = Object.fromEntries(Object.entries(push ? localKV : payload.kv).filter(([key]) =>
+      key.startsWith('ai_chat_') && !/workspace|device_logs|conversations|snapshots|sync|active_conv/.test(key) &&
+      (push ? !Object.hasOwn(payload.kv, key) : localStorage.getItem(key) === null)));
+    if (push) {
+      await disk('all', { kv, upserts: Object.fromEntries(added.map(row => [row.id, row])), backup: true }, remote);
+    } else {
+      if (JSON.stringify(local) !== JSON.stringify(getConversations())) throw new Error('同步期间会话有变化，请重试');
+      if (added.length) {
+        if (desktop) await writeDelta(added, [], true);
+        else {
+          await putStoredSnapshot({ id: 'sync-' + Date.now(), createdAt: new Date().toISOString(), name: '同步前', data: { conversations: local, activeConv: getActiveConvId(), configs: load('ai_chat_configs', []), activeConfig: localStorage.getItem('ai_chat_active_config'), params: load('ai_chat_params', {}) } });
+          await enqueueConversationChanges(added, new Set(added.map(row => row.id)));
+        }
+      }
+      for (const [key, value] of Object.entries(kv)) localStorage.setItem(key, typeof value === 'string' ? value : JSON.stringify(value));
+    }
+    if (missing) window.alert(`有 ${missing} 张历史图片在两端均缺失，仅保留消息引用。`);
+    logEvent('sync', push ? 'pushed' : 'pulled', { added: added.length, missing }, '手动合并');
+    return { conversations: added.length, settings: Object.keys(kv).length };
+  } finally { busy = false; }
 }
-
-function queuePush() {
-  if (applyingRemote || !isSyncEnabled() || document.hidden) return;
-  clearTimeout(timer);
-  timer = setTimeout(() => pushSnapshot().catch(() => {}), 700);
-}
-
-function runScheduledSync() {
-  if (document.hidden || !isSyncEnabled()) return;
-  if (syncMode() === 'push-only') pushSnapshot().catch(() => {});
-  else syncNow().catch(() => {});
-}
-
-export function startSync() {
-  if (!isSyncEnabled() || document.hidden) return;
-  stopSync();
-  runScheduledSync();
-  polling = window.setInterval(runScheduledSync, 3000);
-}
-
-export function stopSync() {
-  if (polling) window.clearInterval(polling);
-  polling = null;
-  clearTimeout(timer);
-  clearTimeout(resumeTimer);
-}
-
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {
-    stopSync();
-    return;
-  }
-  if (!isSyncEnabled()) return;
-  // Give WebView networking a brief moment to resume, then perform one serialized
-  // sync before restarting polling. This avoids a burst of stale background calls.
-  resumeTimer = window.setTimeout(startSync, 250);
-});
-
-const originalSetItem = Storage.prototype.setItem;
-Storage.prototype.setItem = function(key, value) {
-  originalSetItem.call(this, key, value);
-  if (this === localStorage && SYNC_KEYS.has(key)) queuePush();
-};
-window.addEventListener('ai-chat-conversations-changed', queuePush);
+export const syncNow = () => transfer(false);
+export const pushSnapshot = () => transfer(true);

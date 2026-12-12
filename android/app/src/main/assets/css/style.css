@@ -2074,7 +2074,20 @@ body.keyboard-open .mine-nav { opacity: 0; pointer-events: none; }
 .app-dialog-field > span { display: block; margin-bottom: 6px; color: var(--text-dim); font-size: 12px; font-weight: 600; }
 .app-dialog-actions { grid-column: 1 / -1; margin-top: 4px; }
 .app-dialog-actions .btn { min-width: 92px; }
-.settings-modal { max-width: 720px; }
+.settings-modal { max-width: 720px; padding-bottom: 0; scroll-padding-bottom: 84px; }
+/* 表单很长时（尤其画图配置在小窗口里），底部操作区贴在弹窗底边常驻可见，
+   否则「保存 / 取消 / 删除」会被挤到滚动区下方，看起来像没有保存按钮。 */
+.settings-modal .modal-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  margin-right: -28px;
+  margin-left: -28px;
+  padding: 14px 28px 16px;
+  background: var(--bg-main);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+}
 .settings-config-list { display: grid; gap: 8px; margin-top: 16px; }
 .settings-add-btn { width: 100%; margin-top: 10px; }
 .settings-edit-form { display: none; margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--border); }
@@ -2365,3 +2378,434 @@ html[data-theme="liquid-glass"].app-bg-custom.app-bg-blurred::before { filter: b
 }
 /* 焦点样式沿用全局统一规则（box-shadow: --focus-ring），这里别再把 outline 加回来 */
 .app-bg-blur-row output { flex: 0 0 auto; min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
+
+/* ---------- IMAGE (生图) ---------- */
+.image-page { gap: 14px; }
+.image-text-input {
+  width: 100%;
+  color: var(--text);
+  background: var(--bg-main);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  font: 14px var(--font);
+  outline: none;
+}
+.image-text-input:focus { box-shadow: var(--focus-ring); }
+.image-param-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.image-param-row .param-group { min-width: 0; }
+.image-prompt {
+  width: 100%;
+  min-height: 96px;
+  resize: vertical;
+  color: var(--text);
+  background: var(--bg-main);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 11px 12px;
+  font: 14px/1.6 var(--font);
+  outline: none;
+}
+.image-prompt:focus { box-shadow: var(--focus-ring); }
+.image-ref-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.image-ref-preview-wrap { display: flex; align-items: center; gap: 10px; margin-top: 8px; min-width: 0; }
+.image-ref-preview {
+  width: 64px;
+  height: 64px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-ui);
+  flex: 0 0 auto;
+}
+.image-ref-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim); font-size: 11px; }
+.image-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* ⚠️ [hidden] 只是 UA 的 display:none，会被上面的 display:flex/grid 盖掉，
+   导致「隐藏」的元素照样显示（参考图预览曾因此在未选图时就露出破图）。 */
+.image-page [hidden] { display: none !important; }
+.image-status { flex: 1 1 100%; min-height: 17px; color: var(--accent); font-size: 11px; line-height: 1.45; }
+.image-status.error { color: var(--danger); }
+.param-hint.error { color: var(--danger); }
+.image-history-section { display: flex; flex-direction: column; gap: 8px; }
+.image-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.image-section-heading strong { color: var(--text); font-size: 13px; font-weight: 600; }
+.image-history {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(74px, 1fr));
+  gap: 8px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+.image-thumb {
+  padding: 0;
+  aspect-ratio: 1 / 1;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-main);
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color var(--motion-fast) ease, transform var(--motion-fast) var(--ease-standard);
+}
+.image-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.image-thumb:hover { border-color: var(--accent); }
+.image-thumb:active { transform: scale(.97); }
+.image-viewer-modal { width: min(96vw, 900px); max-height: 92vh; display: flex; flex-direction: column; }
+.image-viewer-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 8px 0 14px; }
+.image-viewer-stage img { max-width: 100%; max-height: 62vh; border-radius: 10px; }
+@media (max-width: 620px) {
+  .image-param-row { grid-template-columns: minmax(0, 1fr); }
+  .image-history { grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); }
+  .image-viewer-stage img { max-height: 54vh; }
+}
+
+/* ---------- 生图：配置 + 模型两栏 ---------- */
+.image-config-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.image-config-row select {
+  width: 100%;
+  min-width: 0;
+  color: var(--text);
+  background: var(--bg-main);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 9px 10px;
+  font: 13px var(--font);
+  outline: none;
+  cursor: pointer;
+}
+.image-config-row select:hover { border-color: var(--accent); }
+.image-config-row select:focus { box-shadow: var(--focus-ring); }
+.image-config-row select:disabled { opacity: .55; cursor: not-allowed; }
+
+/* ---------- 自动识别生图：开关 ---------- */
+.auto-image-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-main);
+}
+.auto-image-toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; }
+.auto-image-toggle-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.auto-image-toggle-text strong { color: var(--text); font-size: 13px; font-weight: 600; }
+.auto-image-toggle-text small { color: var(--text-dim); font-size: 11px; line-height: 1.45; }
+.pill-switch { position: relative; flex: 0 0 auto; width: 42px; height: 24px; }
+.pill-switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.pill-switch-track {
+  display: block;
+  width: 42px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--bg-ui);
+  border: 1px solid var(--border);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, .14);
+  transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease;
+  pointer-events: none;
+}
+.pill-switch-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .32);
+  transition: transform var(--motion-normal) var(--ease-standard);
+  pointer-events: none;
+}
+.pill-switch input:checked ~ .pill-switch-track { background: var(--accent); border-color: var(--accent); }
+.pill-switch input:checked ~ .pill-switch-thumb { transform: translateX(18px); }
+.pill-switch input:focus-visible ~ .pill-switch-track { box-shadow: var(--focus-ring); }
+
+/* ---------- 设置弹窗：对话模型 / 画图模型 分栏 ---------- */
+.settings-kind-tabs {
+  display: flex;
+  gap: 4px;
+  margin: 14px 0 4px;
+  padding: 4px;
+  border: 1px solid var(--border-light);
+  border-radius: 11px;
+  background: var(--surface-raised);
+}
+.settings-kind-tab {
+  flex: 1;
+  min-height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-dim);
+  font: 13px var(--font);
+  cursor: pointer;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease, box-shadow var(--motion-fast) ease;
+}
+.settings-kind-tab:hover { color: var(--text); }
+.settings-kind-tab.active { background: var(--bg-ui); color: var(--text); box-shadow: 0 1px 3px var(--shadow); }
+
+/* ---------- 对话消息里的图片 ---------- */
+.msg-image {
+  position: relative;
+  display: block;
+  margin: 4px 0 6px;
+  max-width: 340px;
+  min-height: 120px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-ui);
+  overflow: hidden;
+}
+.msg-image.ready { min-height: 0; }
+.msg-image img { display: block; width: 100%; height: auto; }
+.msg-image:not(.ready) img { opacity: 0; }
+.msg-image.missing::after {
+  content: '图片已不可用（可能未同步到本机）';
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  color: var(--text-light);
+  font-size: 11px;
+  text-align: center;
+}
+.msg-image-zoom {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: rgba(0, 0, 0, .5);
+  color: #fff;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--motion-fast) ease;
+}
+.msg-image-zoom svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.msg-image:hover .msg-image-zoom, .msg-image-zoom:focus-visible { opacity: 1; }
+.msg-image-caption { margin: 0 0 6px; color: var(--text-dim); font-size: 11px; line-height: 1.5; word-break: break-word; }
+@media (max-width: 620px) {
+  .image-config-row { grid-template-columns: minmax(0, 1fr); }
+  .msg-image { max-width: min(78vw, 320px); }
+}
+
+/* ==========================================================================
+   图片附件条（主页输入框 / 生图页参考图）+ 消息气泡里的附件缩略图
+   --------------------------------------------------------------------------
+   · 同一套 .attach-strip / .attach-chip 给两处复用，顺序靠 .attach-num 编号
+   · ⚠️ 这几个容器都写了 display:flex，[hidden] 的 UA display:none(0-0-1)
+     会被类选择器盖掉 —— 必须显式兜底，否则「没选图也露出空条」。
+   · 玻璃主题的覆盖写在 themes/liquid-glass.css 末尾。
+   ========================================================================== */
+
+.compose-attachments {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: var(--content-max);
+  margin: 0 auto 8px;
+}
+.compose-attachments[hidden],
+.attach-strip[hidden] { display: none !important; }
+
+.attach-strip {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.attach-chip {
+  position: relative;
+  width: 62px;
+  height: 62px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-soft);
+  overflow: hidden;
+  cursor: grab;
+}
+.attach-chip.dragging { opacity: .45; cursor: grabbing; }
+.attach-chip img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.attach-blank { display: block; width: 100%; height: 100%; background: var(--bg-ui); }
+
+/* 编号徽标：这是「图1/图2」说法的来源，必须显眼 */
+.attach-num {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  min-width: 17px;
+  height: 17px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: rgba(0, 0, 0, .62);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.attach-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, .55);
+  color: #fff;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--motion-fast) ease;
+}
+.attach-chip:hover .attach-remove,
+.attach-remove:focus-visible { opacity: 1; }
+
+.attach-hint { color: var(--text-dim); font-size: 11px; line-height: 1.45; }
+.attach-hint.error { color: var(--danger); }
+
+/* 输入框左侧的选图按钮 */
+.attach-btn {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  margin-left: -9px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: background .15s, color .15s;
+}
+.attach-btn:hover { background: var(--bg-ui-hover); color: var(--accent); }
+.attach-btn.has-files { color: var(--accent); }
+.attach-btn svg { display: block; }
+
+/* ---- 「生图」模式开关（输入框内，手动控制要不要出图） ---- */
+.gen-mode-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 11px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-soft);
+  color: var(--text-dim);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1;
+  cursor: pointer;
+  transition: background .15s, color .15s, border-color .15s;
+}
+.gen-mode-btn svg { display: block; }
+.gen-mode-btn:hover { color: var(--text); background: var(--bg-ui-hover); border-color: var(--border); }
+.gen-mode-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--btn-text, #fff);
+}
+/* 模式打开时给整个输入胶囊一点提示，避免「忘了关」 */
+.input-wrapper.gen-mode { border-color: var(--accent); }
+.input-wrapper.gen-mode textarea::placeholder { color: var(--accent); opacity: .75; }
+
+/* 图片拖到消息区时的落点提示 */
+.chat-scroll.drop-active { outline: 2px dashed var(--accent); outline-offset: -6px; }
+
+/* ---- 消息气泡里的附件（用户上传的图片，带编号） ---- */
+.msg-attach-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin: 0 0 4px;
+}
+.msg-attach {
+  position: relative;
+  display: block;
+  margin: 0;
+  width: 116px;
+  min-height: 88px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-ui);
+  overflow: hidden;
+}
+.msg-attach.ready { min-height: 0; }
+.msg-attach img { display: block; width: 100%; height: auto; }
+.msg-attach:not(.ready) img { opacity: 0; }
+.msg-attach.missing::after {
+  content: '图片已不可用';
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  color: var(--text-light);
+  font-size: 11px;
+  text-align: center;
+}
+.msg-attach-num {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  min-width: 17px;
+  height: 17px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: rgba(0, 0, 0, .62);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.msg-attach:hover .msg-image-zoom,
+.msg-attach .msg-image-zoom:focus-visible { opacity: 1; }
+
+@media (max-width: 620px) {
+  .attach-chip { width: 54px; height: 54px; }
+  .msg-attach { width: 96px; }
+  /* 触屏没有 hover，删除按钮常显，否则点不到 */
+  .attach-remove { opacity: 1; }
+  /* 窄屏把「生图」开关收紧一点，但保留文字（状态要看得懂） */
+  .gen-mode-btn { padding: 0 9px; font-size: 11px; }
+  .input-wrapper { padding-left: 14px; }
+}
+
+/* 窄屏弹窗改为左右 18px 内边距，底部操作区贴边补偿要跟着调整 */
+@media (max-width: 768px) {
+  .modal.settings-modal { padding-bottom: 0; }
+  .settings-modal .modal-actions {
+    margin-right: -18px;
+    margin-left: -18px;
+    padding: 12px 18px calc(12px + env(safe-area-inset-bottom));
+  }
+}
+
+

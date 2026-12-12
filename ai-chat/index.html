@@ -5,11 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>AI Chat</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230a84ff'/%3E%3Ctext x='32' y='45' font-size='36' font-family='system-ui,sans-serif' font-weight='600' fill='%23fff' text-anchor='middle'%3EA%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="css/style.css?v=109">
+<link rel="stylesheet" href="css/style.css?v=1213">
 <link rel="stylesheet" href="css/themes/original.css" id="theme-original" disabled>
 <link rel="stylesheet" href="css/themes/current.css" id="theme-current">
 <link rel="stylesheet" href="css/themes/linear.css" id="theme-linear" disabled>
-<link rel="stylesheet" href="css/themes/liquid-glass.css?v=13" id="theme-liquid-glass" disabled>
+<link rel="stylesheet" href="css/themes/liquid-glass.css" id="theme-liquid-glass" disabled>
 </head>
 <body>
 
@@ -88,9 +88,23 @@
       <span class="mine-nav-count" id="mineNavCount">·/·</span>
       <button class="mine-nav-btn" id="mineNavDown" type="button" title="下一条我的消息" aria-label="下一条我的消息"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"></path><path d="m6 13 6 6 6-6"></path></svg></button>
     </div>
+    <!-- 待发送的图片：编号就是顺序，可拖动调整、可单张删除 -->
+    <div class="compose-attachments" id="composeAttachments">
+      <div class="attach-strip" id="composeAttachStrip" hidden></div>
+      <div class="attach-hint" id="composeAttachHint">图片：支持 PNG / JPEG / WebP / GIF。</div>
+    </div>
     <div class="input-wrapper">
-      <textarea id="userInput" placeholder="输入消息..." rows="1"></textarea>
+      <button class="attach-btn" id="attachImageBtn" type="button" title="上传图片（也可直接粘贴或拖入）" aria-label="上传图片">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"></rect><circle cx="8.5" cy="9.5" r="1.6"></circle><path d="m4 17 4.5-4.5 3.5 3.5 3-3L20 17"></path></svg>
+      </button>
+      <!-- 生图开关：开着就把这条消息直接交给画图模型（不经过对话模型判断） -->
+      <button class="gen-mode-btn" id="genModeBtn" type="button" aria-pressed="false" title="生图模式：打开后发送的内容直接交给画图模型">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h16"></path><path d="M14.5 4.5a2.1 2.1 0 0 1 3 3L8 17l-4 1 1-4z"></path></svg>
+        <span class="gen-mode-text">生图</span>
+      </button>
+      <textarea id="userInput" placeholder="输入消息...（可粘贴或拖入图片）" rows="1"></textarea>
       <button class="send-btn" id="sendBtn" title="发送"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"></path><path d="m13 6 6 6-6 6"></path></svg></button>
+      <input type="file" id="attachImageFile" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
     </div>
   </footer>
 </main>
@@ -104,6 +118,7 @@
       <div class="panel-tabs" role="tablist" aria-label="上下文工作区页面">
         <button class="panel-tab active" id="paramsPageTab" type="button" role="tab" aria-controls="paramsPage" aria-selected="true">参数</button>
         <button class="panel-tab" id="discussionPageTab" type="button" role="tab" aria-controls="discussionPage" aria-selected="false">讨论</button>
+        <button class="panel-tab" id="imagePageTab" type="button" role="tab" aria-controls="imagePage" aria-selected="false">生图</button>
         <button class="panel-tab" id="agentPageTab" type="button" role="tab" aria-controls="agentPage" aria-selected="false">创作</button>
       </div>
     </div>
@@ -219,6 +234,70 @@
       </section>
     </section>
 
+    <section class="panel-page image-page" id="imagePage" role="tabpanel" aria-labelledby="imagePageTab">
+      <div class="panel-intro">
+        <strong>生成图片</strong>
+        <span>用当前配置的画图接口生成图片。结果只留在本机的生图历史里，不会写入正文对话。</span>
+      </div>
+      <div class="param-group">
+        <label class="param-label">画图配置与模型</label>
+        <div class="image-config-row">
+          <select id="imageConfigSelect" title="切换画图配置" aria-label="画图配置"></select>
+          <select id="imageModelSelect" title="切换画图模型" aria-label="画图模型"></select>
+        </div>
+        <div class="param-hint" id="imageConfigHint">在「设置 → 画图模型」里管理配置与可选模型。</div>
+      </div>
+      <div class="image-param-row">
+        <div class="param-group">
+          <label class="param-label" for="imageSize">尺寸</label>
+          <select id="imageSize" class="param-select">
+            <option value="auto">自动</option>
+            <option value="1024x1024">方形 1024×1024</option>
+            <option value="1536x1024">横向 1536×1024</option>
+            <option value="1024x1536">竖向 1024×1536</option>
+            <option value="1792x1024">宽幅 1792×1024</option>
+            <option value="1024x1792">长幅 1024×1792</option>
+          </select>
+        </div>
+        <div class="param-group">
+          <label class="param-label" for="imageCount">数量</label>
+          <select id="imageCount" class="param-select">
+            <option value="1">1 张</option>
+            <option value="2">2 张</option>
+            <option value="3">3 张</option>
+            <option value="4">4 张</option>
+          </select>
+        </div>
+      </div>
+      <div class="param-group">
+        <label class="param-label">参考图（可选，最多 4 张）</label>
+        <div class="image-ref-row">
+          <button class="btn btn-ghost btn-sm" id="imageRefPickBtn" type="button">选择图片…</button>
+          <button class="btn btn-ghost btn-sm" id="imageRefClearBtn" type="button" hidden>清空参考图</button>
+          <input type="file" id="imageRefFile" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+        </div>
+        <div class="attach-strip" id="imageRefStrip" hidden></div>
+        <div class="attach-hint" id="imageRefHint">支持 PNG / JPEG / WebP / GIF；编号即顺序，多张时可在提示词里写「图1…图3」。</div>
+        <div class="param-hint">带参考图就是图生图：OpenAI 兼容走「图生图路径」（单张发 image、多张发 image[]），Gemini 原生用多个 inlineData。⚠️ 部分画图接口（如 gpt-image-1）不接受 GIF 参考图，用 GIF 时建议先转成 PNG。</div>
+      </div>
+      <div class="param-group">
+        <label class="param-label" for="imagePrompt">提示词</label>
+        <textarea id="imagePrompt" class="image-prompt" rows="4" placeholder="描述你想要的画面…（Ctrl+Enter 生成）"></textarea>
+      </div>
+      <div class="image-actions">
+        <button class="btn btn-sm" id="imageGenerateBtn" type="button">生成图片</button>
+        <button class="btn btn-ghost btn-sm image-stop-btn" id="imageStopBtn" type="button" hidden>停止生成</button>
+        <span class="image-status" id="imageStatus" role="status" aria-live="polite"></span>
+      </div>
+      <section class="image-history-section">
+        <div class="image-section-heading">
+          <strong>生图历史</strong>
+          <button class="btn btn-ghost btn-sm" id="imageClearHistoryBtn" type="button" hidden>清空历史</button>
+        </div>
+        <div class="image-history" id="imageHistory"></div>
+        <div class="param-hint" id="imageHistoryHint">还没有生成过图片。</div>
+      </section>
+    </section>
     <section class="panel-page agent-page agent-page-compact" id="agentPage" role="tabpanel" aria-labelledby="agentPageTab">
       <div class="panel-intro">
         <strong>创作工作台</strong>
@@ -263,6 +342,26 @@
     </div>
   </div>
 </div>
+<!-- ====== IMAGE VIEWER MODAL ====== -->
+<div class="modal-overlay" id="imageViewerModal">
+  <div class="modal image-viewer-modal" role="dialog" aria-modal="true" aria-labelledby="imageViewerTitle">
+    <div class="logs-header">
+      <div>
+        <h3 id="imageViewerTitle">图片</h3>
+        <p id="imageViewerMeta">—</p>
+      </div>
+      <button class="icon-btn" id="closeImageViewerBtn" type="button" title="关闭" aria-label="关闭">&#10005;</button>
+    </div>
+    <div class="image-viewer-stage"><img id="imageViewerImg" alt="生成的图片"></div>
+    <div class="modal-actions">
+      <button class="btn btn-danger btn-sm" id="imageViewerDeleteBtn" type="button">删除</button>
+      <button class="btn btn-ghost btn-sm" id="imageViewerRegenBtn" type="button">用同样提示词再生成</button>
+      <button class="btn btn-ghost btn-sm" id="imageViewerUseRefBtn" type="button">作为参考图</button>
+      <button class="btn btn-sm image-save-btn" id="imageViewerSaveBtn" type="button">保存图片</button>
+    </div>
+  </div>
+</div>
+
 
 <!-- ====== AGENT DETAIL MODAL ====== -->
 <div class="modal-overlay" id="agentDetailModal">
@@ -541,28 +640,28 @@
   <div class="modal sync-modal" role="dialog" aria-modal="true" aria-labelledby="syncModalTitle">
     <div class="modal-header">
       <div>
-        <h3 id="syncModalTitle">局域网同步</h3>
-        <p>连接同一局域网中的电脑服务；同步方向按设备独立保存。</p>
+        <h3 id="syncModalTitle">局域网搬运</h3>
+        <p>把本机数据与电脑上的工作区互相搬运。不做后台自动同步，避免两个工作区互相覆盖。</p>
       </div>
       <button class="icon-btn" id="closeSyncBtn" title="关闭">&#10005;</button>
     </div>
-    <label class="checkbox-label sync-toggle"><input type="checkbox" id="syncEnabled"> 启用自动同步</label>
-    <label for="syncMode">同步方向</label>
+    <label class="checkbox-label sync-toggle"><input type="checkbox" id="syncEnabled"> 启用同步</label>
+    <label for="syncMode">操作方向</label>
     <select id="syncMode" class="param-select">
-      <option value="two-way">双向同步（上传并接收，默认）</option>
-      <option value="pull-only">仅被同步（当前设备只接收服务端数据）</option>
-      <option value="push-only">仅同步（当前设备只上传数据到服务端）</option>
+      <option value="pull">从电脑拉取（合并到本机）</option>
+      <option value="push">推送到电脑（合并到电脑）</option>
     </select>
-    <div class="param-hint">只控制当前设备；旧设备建议使用“仅被同步”。</div>
-    <label for="syncServerUrl">电脑同步地址</label>
+    <div class="param-hint">相同会话跳过，冲突另存副本，设置只补缺项。删除操作不会传播。</div>
+    <label for="syncWorkspace">电脑工作区（包含会话引用的图片原件）</label><select id="syncWorkspace" class="param-select"><option value="chrome">Chrome</option><option value="edge">Edge</option></select>
+    <label for="syncServerUrl">电脑地址</label>
     <input id="syncServerUrl" placeholder="例如：http://192.168.1.10:5200">
-    <div class="param-hint">电脑与手机需连接同一局域网；地址末尾不用填写 /api/sync。</div>
+    <div class="param-hint">电脑与手机需连接同一局域网；地址末尾不用填写路径。</div>
     <label for="syncToken">同步口令</label>
     <input id="syncToken" type="password" placeholder="启动电脑服务时显示的口令">
-    <div class="param-hint">API Key、主题、阅读设置和本机日志不同步。</div>
+    <div class="param-hint">会话与全部设置会一起搬运；只有地址和口令本身不搬。</div>
     <div class="sync-status" id="syncStatus">未启用</div>
     <div class="modal-actions">
-      <button class="btn btn-ghost btn-sm" id="syncNowBtn">立即同步</button>
+      <button class="btn btn-ghost btn-sm" id="syncNowBtn">执行</button>
       <button class="btn btn-sm" id="saveSyncBtn">保存设置</button>
     </div>
   </div>
@@ -607,9 +706,13 @@
     <div class="modal-header">
       <div>
         <h3 id="settingsModalTitle">模型配置</h3>
-        <p>管理 API、模型列表和浏览器代理方式。</p>
+        <p id="settingsModalSubtitle">管理 API、模型列表和浏览器代理方式。</p>
       </div>
       <button class="icon-btn" id="closeSettingsBtn" type="button" title="关闭" aria-label="关闭模型配置">&#10005;</button>
+    </div>
+    <div class="settings-kind-tabs" role="tablist" aria-label="配置类型">
+      <button class="settings-kind-tab active" id="settingsKindChatTab" type="button" role="tab" aria-selected="true" data-settings-kind="chat">对话模型</button>
+      <button class="settings-kind-tab" id="settingsKindImageTab" type="button" role="tab" aria-selected="false" data-settings-kind="image">画图模型</button>
     </div>
     <div class="settings-config-list" id="configList"></div>
     <button class="btn btn-ghost settings-add-btn" id="addConfigBtn" type="button">+ 新增配置</button>
@@ -633,8 +736,12 @@
       <input id="editDefaultModel" placeholder="例如：gpt-4o">
       <label>可选模型列表（每行一个）</label>
       <textarea id="editModels" placeholder="gpt-4o&#10;gpt-4o-mini&#10;claude-3.5-sonnet&#10;deepseek-chat" rows="5"></textarea>
-      <label class="checkbox-label settings-proxy-toggle"><input type="checkbox" id="editUseProxy"> 使用 CORS 代理（网页版）</label>
-      <div class="param-hint">网页版通过当前服务的 /api/proxy 请求；Android APK 自动使用原生网络。</div>
+      <label class="checkbox-label settings-proxy-toggle"><input type="checkbox" id="editUseProxy"> 通过中转服务器请求</label>
+      <div class="param-hint">勾选后请求先发给中转服务器，由它转发给模型服务。网页版默认用本机服务；手机在局域网里可以填电脑地址，借用电脑的网络出口。</div>
+      <label>中转服务器地址</label>
+      <input id="editProxyUrl" placeholder="例如：http://192.168.1.10:5200">
+      <div class="param-hint">留空表示使用当前页面所在的服务。电脑运行 start.bat 时，控制台会打印可用的局域网地址。</div>
+      <div class="settings-chat-only">
       <label>采样参数发送方式</label>
       <select id="editSamplingMode">
         <option value="auto">自动（推荐）</option>
@@ -642,6 +749,15 @@
         <option value="never">从不发送 Temperature / Top P</option>
       </select>
       <div class="param-hint">GPT-6、o1/o3 等推理模型不接受 Temperature / Top P，会报 “Unsupported parameter: 'temperature'”。“自动”会在识别到这类模型时直接省略；即使服务端拒绝，也会自动摘掉该参数重试一次，不需要手工改。</div>
+      </div>
+      <div class="settings-image-only" hidden>
+        <label>文生图路径</label>
+        <input id="editImageGenerationPath" placeholder="/images/generations">
+        <label>图生图路径（带参考图时）</label>
+        <input id="editImageEditPath" placeholder="/images/edits">
+        <div class="param-hint">路径相对 Base URL 拼接；Gemini 原生会忽略这两项，改用 models/画图模型:generateContent。</div>
+      </div>
+
       <div class="modal-actions">
         <button class="btn btn-danger btn-sm settings-delete-btn" id="deleteConfigBtn" type="button">删除</button>
         <button class="btn btn-ghost btn-sm" id="cancelEditBtn" type="button">取消</button>
@@ -667,7 +783,7 @@
     </div>
     <div class="data-center-location">
       <div class="data-center-location-title">本地保存位置</div>
-      <div id="dataCenterLocationText">浏览器本地数据库：IndexedDB / ai_chat_content_db（旧 localStorage 副本暂时保留）</div>
+      <div id="dataCenterLocationText">桌面端保存在程序目录的 data 文件夹（移动整个程序文件夹会一起带走）；安卓保存在应用本地数据库。</div>
       <button class="btn btn-ghost btn-sm" id="openDataFolderBtn" type="button">打开所在位置</button>
     </div>
     <div class="data-center-grid">
@@ -747,6 +863,7 @@
         <option value="access">服务器访问</option>
         <option value="operation">聊天操作</option>
         <option value="request">模型请求</option>
+        <option value="image">生图</option>
         <option value="agent">创作工作台</option>
         <option value="sync">同步</option>
         <option value="error">错误</option>
@@ -759,6 +876,7 @@
       <select id="logCleanupKind" aria-label="要清理的日志类型">
         <option value="all">清理全部类型</option>
         <option value="request">仅清理模型请求</option>
+        <option value="image">生图</option>
         <option value="agent">仅清理创作工作台日志</option>
         <option value="operation">仅清理操作日志</option>
         <option value="sync">仅清理同步日志</option>
@@ -793,7 +911,7 @@
 
 <!-- ====== SCRIPTS ====== -->
 <script src="js/marked-15.0.12.min.js"></script>
-<script type="module" src="js/main.js?v=98"></script>
+<script type="module" src="js/boot.js?v=1213"></script>
 
 </body>
 </html>

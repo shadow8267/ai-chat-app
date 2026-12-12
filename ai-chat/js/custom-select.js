@@ -14,7 +14,7 @@
  * renderDataCenter 等直接读写 select.value / selectedIndex 的地方）都无需改动。
  * 万一某个环境没能拦下原生弹出，行为退化为原样，不会比现在更糟。
  */
-import { escapeHtml } from './constants.js';
+import { escapeHtml } from './constants.js?v=1213';
 
 let panel = null;
 let activeSelect = null;

@@ -1,5 +1,5 @@
-import { getActiveConv, getActiveMessages, getWritingAgentState, updateWritingAgentState } from './conversation-manager.js';
-import { sendMessage } from './chat-engine.js?v=6';
+import { getActiveConv, getActiveMessages, getWritingAgentState, updateWritingAgentState } from './conversation-manager.js?v=1213';
+import { sendMessage } from './chat-engine.js?v=1213';
 
 const EXTRACTION_CATEGORIES = [
   { key: 'facts', label: '人物与事实' },

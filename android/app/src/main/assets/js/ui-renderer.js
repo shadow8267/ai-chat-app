@@ -2,7 +2,7 @@
    ui-renderer.js — All DOM manipulation and rendering
    ============================================================ */
 
-import { escapeHtml, autoTitle, normalizeVisibleNewlines, splitVisibleLines } from './constants.js';
+import { escapeHtml, autoTitle, normalizeVisibleNewlines, splitVisibleLines, DEFAULT_CONFIG, DEFAULT_IMAGE_CONFIG } from './constants.js?v=1213';
 
 const ICONS = {
   edit: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16.5V20h3.5L18.8 8.7l-3.5-3.5L4 16.5Z"></path><path d="m14 6 3.5 3.5"></path></svg>',
@@ -16,6 +16,7 @@ const ICONS = {
   rename: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16.5V20h3.5L18.8 8.7l-3.5-3.5L4 16.5Z"></path><path d="m14 6 3.5 3.5"></path></svg>',
   conversation: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 5h11A2.5 2.5 0 0 1 20 7.5v6a2.5 2.5 0 0 1-2.5 2.5H11l-4.5 3v-3A2.5 2.5 0 0 1 4 13.5v-6A2.5 2.5 0 0 1 6.5 5Z"></path><path d="M8 9h8M8 12h5"></path></svg>',
   branchConversation: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v8a4 4 0 0 0 4 4h8"></path><path d="m15 13 3 3-3 3"></path><circle cx="6" cy="4" r="1.5"></circle></svg>',
+  zoom: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14Z"></path><path d="m20 20-3.6-3.6"></path><path d="M11 8v6M8 11h6"></path></svg>',
 };
 
 let dialogService = null;
@@ -45,14 +46,29 @@ import {
   getConfigs, getActiveConfigId, getActiveConfig,
   getDefaultModel, getActiveModels, ensureConfigs,
   addConfig, updateConfig, deleteConfig, activate as activateConfig,
-} from './config-manager.js';
+} from './config-manager.js?v=1213';
 import {
   getSortedConversations, getConversationDepth, getActiveConvId, getActiveConv,
   getActiveMessages, getActiveTitle,
   createConversation, deleteConversation, activateConv,
   ensureConversations, getAiVersionGroup,
   getAllAiVersionGroups, setActiveVersion, getActiveVersion,
-} from './conversation-manager.js';
+} from './conversation-manager.js?v=1213';
+import {
+  getImageConfigs, getActiveImageConfigId, getActiveImageConfig,
+  getDefaultImageModel, getActiveImageModels, ensureImageConfigs,
+  addImageConfig, updateImageConfig, deleteImageConfig, activateImageConfig,
+} from './image-config-manager.js?v=1213';
+import { imageUrlSync, ensureImage } from './image-cache.js?v=1213';
+
+/** 属性值转义：escapeHtml 走的是 textContent→innerHTML，不会转义引号，不能直接塞进属性。 */
+function attr(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
 
 // ---- DOM element cache ----
 
@@ -83,7 +99,10 @@ const dom = {
   editModels:    $('editModels'),
   deleteBtn:     $('deleteConfigBtn'),
   editUseProxy:  $('editUseProxy'),
+  editProxyUrl:  $('editProxyUrl'),
   editSamplingMode: $('editSamplingMode'),
+  editImageGenerationPath: $('editImageGenerationPath'),
+  editImageEditPath: $('editImageEditPath'),
 };
 
 /** 采样参数发送方式的合法取值与中文名 */
@@ -238,6 +257,7 @@ export function renderChatMessages() {
     const m = messages[i];
     if (m.role === 'user') {
       html += `<div class="msg-group">
+        ${attachmentStripMarkup(m.images)}
         <div class="msg user" id="msg-${i}">${escapeHtml(m.content)}</div>
         <div class="action-row">
           <button class="action-btn" data-action="edit" data-raw-idx="${rawIdxMap[i]}" data-render-idx="${i}" title="编辑">${ICONS.edit}</button>
@@ -263,7 +283,20 @@ export function renderChatMessages() {
         <div class="think-body">${escapeHtml(m.reasoning)}</div>
       </div>`;
     }
-    inner += `<div class="msg ai markdown-body">${md(m.content)}</div>`;
+    if (m.imageId) {
+      const imageId = String(m.imageId);
+      const imageSrc = imageUrlSync(imageId);
+      inner += `<figure class="msg-image${imageSrc ? ' ready' : ''}" data-image-id="${attr(imageId)}">
+        <img${imageSrc ? ` src="${attr(imageSrc)}"` : ''} data-msg-image="${attr(imageId)}" alt="${attr(m.imagePrompt || '生成的图片')}">
+        <button class="msg-image-zoom" type="button" data-action="zoom-image" data-image-id="${attr(imageId)}" title="放大查看" aria-label="放大查看">${ICONS.zoom}</button>
+      </figure>`;
+      if (m.imagePrompt && !String(m.content || '').trim()) {
+        inner += `<div class="msg-image-caption">${escapeHtml(m.imagePrompt)}</div>`;
+      }
+    }
+    if (String(m.content || '').trim()) {
+      inner += `<div class="msg ai markdown-body">${md(m.content)}</div>`;
+    }
     if (m.incomplete === true) {
       const isTailing = rawIdxMap[i] === conv.messages.length - 1 && isLatest;
       inner += `<div class="interrupted-note" role="status">${isTailing ? '生成已中断，可点击“重新生成”重来' : '这是一条未完成的历史回复'}</div>`;
@@ -298,12 +331,54 @@ export function renderChatMessages() {
   const prevTop = scrollEl ? scrollEl.scrollTop : 0;
   const wasPinned = chatScrollFollower.isPinned();
   dom.chatInner.innerHTML = html;
+  hydrateMessageImages();
   if (scrollEl) {
     if (wasPinned) chatScrollFollower.scrollToBottom({ force: true });
     else scrollEl.scrollTop = prevTop;
     chatScrollFollower.setPinned(chatScrollFollower.isAtBottom());
   }
   refreshMineNav();
+}
+
+/**
+ * 消息里的图片是异步从 IndexedDB 取出来的：先把占位框渲染出来，
+ * 拿到 Blob 后再把 objectURL 填回 src —— 不为等图片阻塞整段重绘。
+ */
+function hydrateMessageImages() {
+  dom.chatInner.querySelectorAll('img[data-msg-image]:not([src])').forEach(img => {
+    const id = img.dataset.msgImage;
+    ensureImage(id).then(url => {
+      if (!img.isConnected) return;
+      const figure = img.closest('.msg-image, .msg-attach');
+      if (url) {
+        img.src = url;
+        figure?.classList.add('ready');
+      } else {
+        figure?.classList.add('missing');
+      }
+    });
+  });
+}
+
+/**
+ * 用户消息里附带的图片（识图 / 图生图的素材）。
+ * 编号 = 用户选择顺序 = 送给模型的图片顺序，所以编号必须显眼。
+ * 图片本体在 IndexedDB，src 先留空，交给 hydrateMessageImages 异步补。
+ */
+function attachmentStripMarkup(refs) {
+  const list = Array.isArray(refs) ? refs.filter(ref => ref && ref.id) : [];
+  if (!list.length) return '';
+  const chips = list.map((ref, index) => {
+    const id = String(ref.id);
+    const src = imageUrlSync(id);
+    const label = ref.name || `图片 ${index + 1}`;
+    return `<figure class="msg-attach${src ? ' ready' : ''}" data-image-id="${attr(id)}">
+      <img${src ? ` src="${attr(src)}"` : ''} data-msg-image="${attr(id)}" alt="${attr(label)}" loading="lazy">
+      <span class="msg-attach-num">${index + 1}</span>
+      <button class="msg-image-zoom" type="button" data-action="zoom-image" data-image-id="${attr(id)}" title="放大查看" aria-label="放大查看第 ${index + 1} 张">${ICONS.zoom}</button>
+    </figure>`;
+  }).join('');
+  return `<div class="msg-attach-strip" data-count="${list.length}">${chips}</div>`;
 }
 
 /** During streaming: append placeholder with think + content areas.
@@ -596,6 +671,50 @@ export function clearInput() {
 
 let editingId = null;
 
+/**
+ * 设置弹窗当前管理哪一套配置。对话配置与画图配置数据完全独立，
+ * 但共用同一份「列表 + 表单」DOM，靠这个状态切换数据源与字段可见性。
+ */
+let settingsKind = 'chat';
+
+export function getSettingsKind() { return settingsKind; }
+
+export function setSettingsKind(kind) {
+  settingsKind = kind === 'image' ? 'image' : 'chat';
+  const isImage = settingsKind === 'image';
+  document.querySelectorAll('[data-settings-kind]').forEach(button => {
+    const active = button.dataset.settingsKind === settingsKind;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', String(active));
+  });
+  const title = document.getElementById('settingsModalTitle');
+  if (title) title.textContent = isImage ? '画图模型配置' : '模型配置';
+  const subtitle = document.getElementById('settingsModalSubtitle');
+  if (subtitle) {
+    subtitle.textContent = isImage
+      ? '画图 API、可选画图模型与接口路径；与对话模型完全独立。'
+      : '管理 API、模型列表和浏览器代理方式。';
+  }
+  applySettingsKindFields();
+  renderConfigList();
+  cancelEdit();
+}
+
+/** 按当前管理对象显隐「仅对话」/「仅画图」字段。 */
+function applySettingsKindFields() {
+  const isImage = settingsKind === 'image';
+  document.querySelectorAll('.settings-chat-only').forEach(el => { el.hidden = isImage; });
+  document.querySelectorAll('.settings-image-only').forEach(el => { el.hidden = !isImage; });
+}
+
+function currentConfigs() {
+  return settingsKind === 'image' ? getImageConfigs() : getConfigs();
+}
+
+function currentActiveId() {
+  return settingsKind === 'image' ? getActiveImageConfigId() : getActiveConfigId();
+}
+
 export function openSettings() {
   if (dom.settingsModal.parentElement !== document.documentElement) {
     document.documentElement.appendChild(dom.settingsModal);
@@ -604,8 +723,7 @@ export function openSettings() {
   dom.settingsModal.style.setProperty('display', 'flex', 'important');
   dom.settingsModal.style.setProperty('visibility', 'visible', 'important');
   dom.settingsModal.style.setProperty('opacity', '1', 'important');
-  renderConfigList();
-  cancelEdit();
+  setSettingsKind(settingsKind);
 }
 
 export function closeSettings() {
@@ -618,58 +736,82 @@ export function closeSettings() {
 }
 
 function renderConfigList() {
-  const configs = getConfigs();
-  const activeId = getActiveConfigId();
+  const isImage = settingsKind === 'image';
+  const configs = currentConfigs();
+  const activeId = currentActiveId();
   dom.configList.innerHTML = configs.map(c => `
     <div class="config-card ${c.id === activeId ? 'active' : ''}" data-config-id="${c.id}">
       <div class="name">${escapeHtml(c.name)}${c.id === activeId ? ' (当前)' : ''}</div>
       <div class="url">${escapeHtml(c.apiType === 'gemini' ? 'Gemini 原生 API' : c.url)}</div>
       <div class="models-info">模型: ${(c.models || []).slice(0, 5).map(model => escapeHtml(model)).join(', ')}${(c.models || []).length > 5 ? '...' : ''}</div>
-      <div class="param-hint">${SAMPLING_MODE_LABELS[normalizeSamplingMode(c.samplingMode)]}</div>
+      <div class="param-hint">${escapeHtml(isImage ? `${c.generationPath || '/images/generations'} · ${c.editPath || '/images/edits'}` : SAMPLING_MODE_LABELS[normalizeSamplingMode(c.samplingMode)])}</div>
     </div>
-  `).join('');
+  `).join('') || '<div class="param-hint">还没有配置，点下面的按钮新增一个。</div>';
 }
 
 export function addNewConfig() {
   editingId = '__new__';
   dom.editForm.style.display = 'block';
-  dom.editTitle.textContent = '新增配置';
+  applySettingsKindFields();
+  const isImage = settingsKind === 'image';
+  const defaults = isImage ? DEFAULT_IMAGE_CONFIG : DEFAULT_CONFIG;
+  dom.editTitle.textContent = isImage ? '新增画图配置' : '新增配置';
   dom.editName.value = '';
   dom.editApiType.value = 'openai';
-  dom.editUrl.value = 'https://api.openai.com/v1';
+  dom.editUrl.value = defaults.url;
+  dom.editProxyUrl.value = '';
   document.getElementById('geminiApiHint')?.setAttribute('hidden', '');
   dom.editKey.value = '';
-  dom.editDefault.placeholder = '例如：gpt-4o';
-  dom.editModels.placeholder = 'gpt-4o\ngpt-4o-mini';
-  dom.editDefault.value = 'gpt-4o';
-  dom.editModels.value = 'gpt-4o\ngpt-4o-mini';
+  dom.editDefault.placeholder = isImage ? '例如：gpt-image-1' : '例如：gpt-4o';
+  dom.editModels.placeholder = isImage ? 'gpt-image-1\ndall-e-3' : 'gpt-4o\ngpt-4o-mini';
+  dom.editDefault.value = defaults.defaultModel;
+  dom.editModels.value = (defaults.models || []).join('\n');
   dom.editUseProxy.checked = false;
   if (dom.editSamplingMode) dom.editSamplingMode.value = 'auto';
+  if (dom.editImageGenerationPath) dom.editImageGenerationPath.value = DEFAULT_IMAGE_CONFIG.generationPath;
+  if (dom.editImageEditPath) dom.editImageEditPath.value = DEFAULT_IMAGE_CONFIG.editPath;
   dom.deleteBtn.style.display = 'none';
 }
 
 export function editConfig(id) {
-  const cfg = getConfigs().find(c => c.id === id);
+  const isImage = settingsKind === 'image';
+  const cfg = currentConfigs().find(c => c.id === id);
   if (!cfg) return;
   editingId = id;
   dom.editForm.style.display = 'block';
-  dom.editTitle.textContent = '编辑配置';
+  applySettingsKindFields();
+  dom.editTitle.textContent = isImage ? '编辑画图配置' : '编辑配置';
   dom.editName.value = cfg.name;
   dom.editApiType.value = cfg.apiType === 'gemini' ? 'gemini' : 'openai';
   dom.editUrl.value = cfg.url;
   const geminiHint = document.getElementById('geminiApiHint');
   if (geminiHint) geminiHint.hidden = cfg.apiType !== 'gemini';
   dom.editKey.value = cfg.key;
-  dom.editDefault.placeholder = cfg.apiType === 'gemini' ? '例如：gemini-2.5-flash' : '例如：gpt-4o';
-  dom.editModels.placeholder = cfg.apiType === 'gemini' ? 'gemini-2.5-flash\ngemini-2.5-pro' : 'gpt-4o\ngpt-4o-mini';
+  dom.editDefault.placeholder = isImage ? '例如：gpt-image-1'
+    : (cfg.apiType === 'gemini' ? '例如：gemini-2.5-flash' : '例如：gpt-4o');
+  dom.editModels.placeholder = isImage ? 'gpt-image-1\ndall-e-3'
+    : (cfg.apiType === 'gemini' ? 'gemini-2.5-flash\ngemini-2.5-pro' : 'gpt-4o\ngpt-4o-mini');
   dom.editDefault.value = cfg.defaultModel || '';
   dom.editModels.value = (cfg.models || []).map(normalizeVisibleNewlines).join('\n');
   dom.editUseProxy.checked = !!cfg.useProxy;
+  if (dom.editProxyUrl) dom.editProxyUrl.value = cfg.proxyUrl || '';
   if (dom.editSamplingMode) dom.editSamplingMode.value = normalizeSamplingMode(cfg.samplingMode);
-  dom.deleteBtn.style.display = getConfigs().length > 1 ? 'inline-block' : 'none';
+  if (dom.editImageGenerationPath) dom.editImageGenerationPath.value = cfg.generationPath || DEFAULT_IMAGE_CONFIG.generationPath;
+  if (dom.editImageEditPath) dom.editImageEditPath.value = cfg.editPath || DEFAULT_IMAGE_CONFIG.editPath;
+  dom.deleteBtn.style.display = currentConfigs().length > 1 ? 'inline-block' : 'none';
+
+}
+
+/** 中转地址：允许只填 192.168.1.10:5200，自动补 http://；去掉末尾斜杠 */
+function normalizeProxyUrl(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `http://${text}`;
+  return withScheme.replace(/\/+$/, '');
 }
 
 export async function saveConfigForm() {
+  const isImage = settingsKind === 'image';
   const name = dom.editName.value.trim();
   const apiType = dom.editApiType.value === 'gemini' ? 'gemini' : 'openai';
   const url = dom.editUrl.value.trim() || (apiType === 'gemini' ? 'https://generativelanguage.googleapis.com/v1beta' : 'https://api.openai.com/v1');
@@ -677,17 +819,33 @@ export async function saveConfigForm() {
   const defaultModel = dom.editDefault.value.trim();
   const models = splitVisibleLines(dom.editModels.value);
   const useProxy = dom.editUseProxy.checked;
+  const proxyUrl = normalizeProxyUrl(dom.editProxyUrl?.value);
   const samplingMode = normalizeSamplingMode(dom.editSamplingMode?.value);
 
   if (!name) { await appAlert('请输入配置名称。', { title: '配置名称缺失' }); return; }
 
-  const data = { name, apiType, url, key, defaultModel, models, useProxy, samplingMode };
-
-  if (editingId === '__new__') {
-    const c = addConfig(data);
-    activateConfig(c.id);
+  if (isImage) {
+    const data = {
+      name, apiType, url, key, defaultModel, models, useProxy, proxyUrl,
+      generationPath: dom.editImageGenerationPath?.value.trim() || DEFAULT_IMAGE_CONFIG.generationPath,
+      editPath: dom.editImageEditPath?.value.trim() || DEFAULT_IMAGE_CONFIG.editPath,
+    };
+    if (editingId === '__new__') {
+      activateImageConfig(addImageConfig(data).id);
+    } else {
+      updateImageConfig(editingId, data);
+    }
   } else {
-    updateConfig(editingId, data);
+    const data = {
+      name, apiType, url, key, defaultModel, models, useProxy, proxyUrl,
+      samplingMode: normalizeSamplingMode(dom.editSamplingMode?.value),
+    };
+    if (editingId === '__new__') {
+      const c = addConfig(data);
+      activateConfig(c.id);
+    } else {
+      updateConfig(editingId, data);
+    }
   }
 
   renderConfigList();
@@ -698,12 +856,18 @@ export async function saveConfigForm() {
 
 export async function deleteConfigForm() {
   if (!editingId) return;
-  const configs = getConfigs();
-  if (configs.length <= 1) { await appAlert('至少需要保留一个模型配置。', { title: '无法删除配置' }); return; }
-  const confirmed = await appConfirm('删除后将无法使用这组 API 与模型设置。', { title: '删除模型配置？', confirmText: '删除', danger: true });
+  const isImage = settingsKind === 'image';
+  if (currentConfigs().length <= 1) {
+    await appAlert(isImage ? '至少需要保留一个画图配置。' : '至少需要保留一个模型配置。', { title: '无法删除配置' });
+    return;
+  }
+  const confirmed = await appConfirm(
+    isImage ? '删除后将无法使用这组画图 API 与模型设置。' : '删除后将无法使用这组 API 与模型设置。',
+    { title: isImage ? '删除画图配置？' : '删除模型配置？', confirmText: '删除', danger: true },
+  );
   if (!confirmed) return;
 
-  deleteConfig(editingId);
+  if (isImage) deleteImageConfig(editingId); else deleteConfig(editingId);
   renderConfigList();
   cancelEdit();
   renderConfigSelect();

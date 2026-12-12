@@ -2,18 +2,13 @@
    config-manager.js — API configuration state & operations
    ============================================================ */
 
-import { KEYS, DEFAULT_CONFIG, generateId } from './constants.js';
-import { load, save, loadRaw, saveRaw } from './storage.js';
+import { KEYS, DEFAULT_CONFIG, generateId } from './constants.js?v=1213';
+import { load, save, loadRaw, saveRaw } from './storage.js?v=1213';
 
 /** In-memory list of all config objects */
-const storedConfigs = load(KEYS.CONFIGS, []);
-let configs = storedConfigs.map(config => {
-  const { proxyUrl: _removedProxyUrl, ...rest } = config || {};
-  return rest;
-});
-if (storedConfigs.some(config => Object.prototype.hasOwnProperty.call(config || {}, 'proxyUrl'))) {
-  save(KEYS.CONFIGS, configs);
-}
+// 注意：`proxyUrl` 现在是「中转服务器地址」（手机填电脑的局域网地址），
+// 不要再当成废弃字段剥掉 —— 之前这里会把它删掉，导致刚填好就被清空。
+let configs = load(KEYS.CONFIGS, []);
 
 /** ID of the currently active config */
 let activeConfigId = loadRaw(KEYS.ACTIVE_CONFIG, '');
